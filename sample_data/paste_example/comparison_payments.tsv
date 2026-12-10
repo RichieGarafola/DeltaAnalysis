@@ -1,0 +1,6 @@
+PaymentID	Vendor	Amount	PaidDate	Note
+000101	Example Supplies Co.	1,250.00	1/6/2025	
+000102	Sample Freight, Ltd.	3,395.25	1/7/2025	"Two-line note
+second line"
+000104	Placeholder Services	75.00	1/10/2025	Disputed
+000105	Trial Packaging Inc.	420.00	1/12/2025	
