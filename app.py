@@ -1151,7 +1151,7 @@ st.divider()
 st.markdown(
     "<div class='footer-primary'>"
     "Delta Analysis Tool &nbsp;|&nbsp; Operational Analytics and Reconciliation Platform"
-    " &nbsp;|&nbsp; Version 2.0.0"
+    " &nbsp;|&nbsp; Version 2.1.0"
     "</div>"
     "<div class='footer-secondary'>Designed and Developed by Richie Garafola</div>"
     "<div class='footer-tertiary'>"

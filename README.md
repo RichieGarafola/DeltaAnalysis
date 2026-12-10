@@ -12,6 +12,8 @@ A Python + Streamlit application built for analysts who need to compare two vers
 
 **New in 2.0: Financial & Operational Data Reconciliation.** An optional **Operational Data** profile reconciles categorical and text-heavy datasets such as an Active Roster vs. an HR system, a roster vs. a contract assignment report, or weekly workforce snapshots. It adds explicit field mapping between differently named columns, configurable text rules (case, whitespace, aliases such as `FT` = `Full Time`), strict identity safeguards, and a configurable **Action Required** register with its own Excel sheets. The General profile and its 11-tab workbook are unchanged. See [docs/OPERATIONAL_RECONCILIATION.md](docs/OPERATIONAL_RECONCILIATION.md) and the [CHANGELOG](CHANGELOG.md).
 
+**New in 2.1: Direct table paste.** Paste a table copied from Excel or Google Sheets (or CSV text) into either dataset panel instead of uploading a file. Pasted and uploaded data run through the same pipeline and produce the same results. See [Paste a Table Instead of Uploading](#paste-a-table-instead-of-uploading).
+
 > **Operational data and privacy.** DeltaAnalysis is a reconciliation aid, not a secured HR information system. **Never upload real employee, HR, personnel-access or other sensitive records to the public demo.** Process authorized operational data with a local installation. A secured organizational deployment would need authentication, access controls, retention controls and a security assessment; see [Security, privacy and deployment](docs/OPERATIONAL_RECONCILIATION.md#8-security-privacy-and-deployment).
 
 ---
@@ -420,6 +422,7 @@ A GitHub Actions workflow (`.github/workflows/tests.yml`) runs the full test sui
 - **No persistent configuration.** Match key selections, field mappings, aliases and exception-rule edits must be re-entered each session.
 - **No fuzzy matching (by design).** Records match only on exact normalized identifiers. Identical names on unmatched records are raised for review and never merged.
 - **Not an HR system of record.** The Operational profile reports data discrepancies. It does not determine employment, eligibility, clearance, access or compliance status. More limitations are listed in [docs/OPERATIONAL_RECONCILIATION.md](docs/OPERATIONAL_RECONCILIATION.md#9-known-limitations).
+- **CSV downloads are verbatim.** Per-category CSV files keep source values exactly, so a value beginning with `=` is not neutralized. Use the Excel workbook, which is protected against formula injection, for anything opened in a spreadsheet program. See [Security, privacy and deployment](docs/OPERATIONAL_RECONCILIATION.md#8-security-privacy-and-deployment).
 - **Single-run comparison only.** The tool performs one comparison per session; scheduled or batch comparisons are not currently supported.
 
 ---
