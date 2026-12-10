@@ -1,0 +1,3 @@
+# Paste fixtures mimic the clipboard byte-for-byte: CRLF row endings with a
+# bare LF inside a quoted multiline cell. Do not normalize line endings.
+sample_data/paste_example/*.tsv -text
