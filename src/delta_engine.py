@@ -440,8 +440,8 @@ def _find_changed(
                     "Comparison Type": rule.get("type", "text"),
                     "Source Value (Original)": val_a,
                     "Comparison Value (Original)": val_b,
-                    "Source Value (Compared As)": str_a,
-                    "Comparison Value (Compared As)": str_b,
+                    "Source Value (Compared As)": "" if str_a == BLANK else str_a,
+                    "Comparison Value (Compared As)": "" if str_b == BLANK else str_b,
                 })
 
         if diffs:
