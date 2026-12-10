@@ -652,6 +652,15 @@ def _apply_styles(wb) -> None:
             cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
         ws.row_dimensions[1].height = 22
 
+        # Formula-injection guard: this workbook contains data only. openpyxl
+        # stores any string starting with "=" as a live formula, so an uploaded
+        # value such as =HYPERLINK(...) would execute when opened. Store such
+        # cells as plain text; the visible value is unchanged.
+        for row in ws.iter_rows():
+            for cell in row:
+                if cell.data_type == "f":
+                    cell.data_type = "s"
+
         # Data rows
         for row_idx, row in enumerate(ws.iter_rows(min_row=2), start=2):
             use_fill = highlight_fill if highlight_fill else (alt_fill if row_idx % 2 == 0 else None)

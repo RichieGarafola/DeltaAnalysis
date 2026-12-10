@@ -212,3 +212,59 @@ def _save(wb) -> bytes:
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+class TestConsistencyAndTraceability:
+    def test_counts_internally_consistent(self, recon):
+        _, op = recon
+        reg = op.register
+        assert op.total_exceptions == len(reg) == op.category_summary["Exceptions"].sum() \
+            == op.priority_summary["Exceptions"].sum()
+        assert op.unique_records == reg["_identity"].nunique()
+        assert reg["Exception ID"].is_unique and reg["Exception Key"].is_unique
+        # per-category unique counts never exceed exceptions
+        assert (op.category_summary["Unique Records"] <= op.category_summary["Exceptions"]).all()
+
+    def test_excel_register_equals_in_memory_register(self, recon):
+        r, op = recon
+        data = export_to_excel(r, operational=op)
+        xl = pd.read_excel(io.BytesIO(data), sheet_name="Action Required Register", dtype=str,
+                           keep_default_na=False)
+        mem = op.register_for_display().astype(str)
+        assert list(xl.columns) == list(mem.columns)
+        assert xl["Exception Key"].tolist() == mem["Exception Key"].tolist()
+        assert xl["Source Value"].tolist() == mem["Source Value"].tolist()
+        summary = pd.read_excel(io.BytesIO(data), sheet_name="Operational Summary")
+        cats = summary[summary["Measure"].str.startswith("Category: ")]
+        assert cats["Value"].astype(int).sum() == len(xl)
+
+    def test_row_references_point_at_prepared_rows(self, recon):
+        r, op = recon
+        a, b = _load()
+        reg = op.register
+        for _, e in reg.iterrows():
+            if e["Exception Category"] in ("Missing Employee Identifier", "Duplicate Employee Identifier",
+                                           "Possible Identifier Discrepancy"):
+                continue
+            if str(e["Source Row"]).isdigit():
+                assert a.iloc[int(e["Source Row"]) - 1]["Employee ID"].strip() == e["Record Identifier"]
+            if str(e["Comparison Row"]).isdigit():
+                assert b.iloc[int(e["Comparison Row"]) - 1]["Emp_ID"].strip() == e["Record Identifier"]
+
+    def test_field_differences_trace_to_original_cells(self, recon):
+        r, _ = recon
+        a, b = _load()
+        for _, d in r.field_differences.iterrows():
+            assert a.iloc[d["Source Row"] - 1][d["Source Field"]] == d["Source Value (Original)"]
+            assert b.iloc[d["Comparison Row"] - 1][d["Comparison Field"]] == d["Comparison Value (Original)"]
+
+    def test_register_values_match_field_differences(self, recon):
+        r, op = recon
+        fd = r.field_differences.set_index(["Record Key", "Source Field"])
+        mism = op.register[op.register["Rule ID"].isin(
+            ["OP-STATUS", "OP-STATUS-MISSING", "OP-CONTRACT", "OP-DEPARTMENT", "OP-SUPERVISOR", "OP-NAME"])]
+        assert len(mism) > 0
+        for _, e in mism.iterrows():
+            d = fd.loc[(e["Record Identifier"], e["Source Field"])]
+            assert e["Source Value"] == d["Source Value (Original)"]
+            assert e["Comparison Value"] == d["Comparison Value (Original)"]

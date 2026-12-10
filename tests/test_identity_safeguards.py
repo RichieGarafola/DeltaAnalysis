@@ -154,3 +154,53 @@ class TestNamesAreNeverIdentity:
 def test_display_key():
     assert display_key(["E1 ", "1001.0"]) == "E1 | 1001"
     assert display_key(["E1", None]) == "E1 | (blank)"
+
+
+class TestStrictModeNeverMatchesAmbiguousIdentity:
+    """Randomized check: under quarantine no matched key is ambiguous anywhere."""
+
+    @pytest.mark.parametrize("seed", range(25))
+    def test_property(self, seed):
+        import random
+        rng = random.Random(seed)
+        pool = ["E1", "E2", "E3", "e1", " E2 ", "E3.0", "E4", "", "N/A", "E5|X", "E5"]
+        a = pd.DataFrame({"id": [rng.choice(pool) for _ in range(30)],
+                          "org": [rng.choice(["O1", "O2", ""]) for _ in range(30)]})
+        b = pd.DataFrame({"id": [rng.choice(pool) for _ in range(30)],
+                          "org": [rng.choice(["O1", "O2", ""]) for _ in range(30)]})
+        r = run_delta(a, b, ["id", "org"], ["id", "org"],
+                      duplicate_policy="quarantine", partial_key_policy="exclude")
+        ka, kb = build_composite_key(a, ["id", "org"]), build_composite_key(b, ["id", "org"])
+        matched = build_composite_key(
+            pd.DataFrame({"id": r.matched["Source: id"], "org": r.matched["Source: org"]}), ["id", "org"])
+        for k in matched:
+            assert (ka == k).sum() == 1 and (kb == k).sum() == 1, k
+        # nothing silently dropped
+        for df, res_only, blank, quar in ((a, r.only_in_a, r.blank_keys_a, r.quarantined_a),
+                                          (b, r.only_in_b, r.blank_keys_b, r.quarantined_b)):
+            assert len(r.matched) + len(res_only) + len(blank) + len(quar) == len(df)
+
+
+class TestLiteralBlankSentinel:
+    """A literal '__BLANK__' value behaves like other null tokens ('NULL', 'N/A'):
+    it is treated as a missing identifier and reported, never matched to a
+    real identifier and never silently dropped."""
+
+    def test_single_key_literal_is_missing_identifier(self):
+        a = pd.DataFrame({"id": ["__BLANK__", "E1"]})
+        b = pd.DataFrame({"id": ["E1", ""]})
+        r = run_delta(a, b, ["id"], ["id"])
+        assert r.blank_keys_a["id"].tolist() == ["__BLANK__"]
+        assert len(r.matched) == 1
+
+    def test_literal_never_matches_a_real_value(self):
+        a = pd.DataFrame({"k1": ["__BLANK__"], "k2": ["X"]})
+        b = pd.DataFrame({"k1": ["BLANK"], "k2": ["X"]})
+        r = run_delta(a, b, ["k1", "k2"], ["k1", "k2"])
+        assert len(r.matched) == 0
+
+    def test_literal_part_is_partial_key_and_strict_mode_excludes_it(self):
+        a = pd.DataFrame({"k1": ["E1"], "k2": ["__BLANK__"]})
+        b = pd.DataFrame({"k1": ["E1"], "k2": [""]})
+        r = run_delta(a, b, ["k1", "k2"], ["k1", "k2"], partial_key_policy="exclude")
+        assert len(r.matched) == 0 and len(r.partial_keys_a) == 1

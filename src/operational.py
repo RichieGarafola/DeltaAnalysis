@@ -470,7 +470,26 @@ def _blank(v) -> bool:
 
 
 def _clean(v) -> str:
+    """Display form for names/context: blank-like tokens shown as ''."""
     return "" if _blank(v) else str(v)
+
+
+def _orig(v) -> str:
+    """Original value exactly as uploaded (only true null/NaN becomes '')."""
+    if v is None:
+        return ""
+    try:
+        if pd.isna(v):
+            return ""
+    except (TypeError, ValueError):
+        pass
+    return str(v)
+
+
+def _blank_desc(v) -> str:
+    """'(blank)', or the original token when it was treated as blank (e.g. 'N/A')."""
+    raw = _orig(v)
+    return "(blank)" if raw.strip() == "" else f"{raw} (treated as blank)"
 
 
 class _Ctx:
@@ -536,9 +555,14 @@ def classify_exceptions(
     context_roles = dict(context_roles or {})
     if rules is None:
         rules = default_operational_rules(field_roles) if profile == "operational" else default_general_rules()
+    seen_ids = set()
     for rule in rules:
         rule.validate()
-    active = [r for r in rules if r.enabled and profile in r.profiles]
+        if rule.rule_id in seen_ids:
+            raise ValueError(f"Duplicate rule_id {rule.rule_id!r}; rule IDs must be unique.")
+        seen_ids.add(rule.rule_id)
+    profile_rules = [r for r in rules if profile in r.profiles]
+    active = [r for r in profile_rules if r.enabled]
 
     ctx = _Ctx(result, field_roles, context_roles)
     rn = result.row_numbers or {}
@@ -621,13 +645,19 @@ def classify_exceptions(
     # --- Field mismatches ----------------------------------------------------
     fm_rules = by_trigger.get("field_mismatch", [])
     if fm_rules and not result.field_differences.empty:
-        named_a = {f for r in fm_rules if not r.is_catch_all for f in r.source_fields}
-        named_b = {f for r in fm_rules if not r.is_catch_all for f in r.comparison_fields}
+        # Fields named by ANY field_mismatch rule in this profile, enabled or
+        # not, are excluded from the catch-all: disabling a rule suppresses
+        # its fields rather than re-routing them to "Other Field Difference".
+        all_fm = [r for r in profile_rules if r.trigger == "field_mismatch" and not r.is_catch_all]
+        named_a = {f for r in all_fm for f in r.source_fields}
+        named_b = {f for r in all_fm for f in r.comparison_fields}
         for _, d in result.field_differences.iterrows():
             rid = d["Record Key"]
             ids = display_to_identity.get(rid, set())
             identity = next(iter(ids)) if len(ids) == 1 else f"display:{rid}"
             _, mrow, ra, rb = matched_info.get(identity, (rid, None, "", ""))
+            ra = d.get("Source Row", ra) if "Source Row" in d.index else ra
+            rb = d.get("Comparison Row", rb) if "Comparison Row" in d.index else rb
             a_val, b_val = d["Source Value (Compared As)"], d["Comparison Value (Compared As)"]
             a_blank, b_blank = a_val in ("", BLANK), b_val in ("", BLANK)
             for rule in fm_rules:
@@ -644,8 +674,8 @@ def classify_exceptions(
                     continue
                 emit(rule, identity, rid,
                      ctx.name_for("source", mrow, matched=True) if mrow is not None else "",
-                     "Both", d["Source Field"], _clean(d["Source Value (Original)"]),
-                     d["Comparison Field"], _clean(d["Comparison Value (Original)"]),
+                     "Both", d["Source Field"], _orig(d["Source Value (Original)"]),
+                     d["Comparison Field"], _orig(d["Comparison Value (Original)"]),
                      src_row=ra, cmp_row=rb,
                      context=ctx.context_for("source", mrow, matched=True) if mrow is not None else None)
 
@@ -679,9 +709,10 @@ def classify_exceptions(
                     else:
                         sr, cr = (rows_side[i], "") if side == "source" else ("", rows_side[i])
                     label = "Source" if side == "source" else "Comparison"
+                    desc = _blank_desc(row[col])
                     emit(rule, ids[i], rid, ctx.name_for(side, row, matched=is_matched), label,
-                         f if side == "source" else "", "(blank)" if side == "source" else "",
-                         f if side == "comparison" else "", "(blank)" if side == "comparison" else "",
+                         f if side == "source" else "", desc if side == "source" else "",
+                         f if side == "comparison" else "", desc if side == "comparison" else "",
                          src_row=sr, cmp_row=cr,
                          context=ctx.context_for(side, row, matched=is_matched))
 
@@ -703,7 +734,8 @@ def classify_exceptions(
                 rid = display_key([first[c] for c in cols])
                 row_list = ", ".join(str(rows[i]) for i in idxs if rows[i] != "")
                 desc = f"{len(idxs)} rows share this identifier" + (f" (rows {row_list})" if row_list else "")
-                note = ("" if result.duplicate_policy == "quarantine" else
+                note = ("Strict handling excluded this identifier from automatic matching."
+                        if result.duplicate_policy == "quarantine" else
                         "Under 'keep first' handling only the first row was used for matching.")
                 if side == "source":
                     emit(rule, k, rid, ctx.name_for(side, first), "Source", label, desc,
@@ -712,25 +744,33 @@ def classify_exceptions(
                     emit(rule, k, rid, ctx.name_for(side, first), "Comparison", "", "", label, desc,
                          cmp_row=row_list, context=ctx.context_for(side, first), extra_why=note)
 
-    # --- Ambiguous (quarantined) identifiers --------------------------------
+    # --- Ambiguous (quarantined) counterpart records ------------------------
+    # Under strict handling, a key duplicated in one dataset also removes its
+    # (single) counterpart in the other dataset from matching. The duplicated
+    # side is already reported by duplicate_key; this trigger reports only the
+    # counterpart rows, so no record is reported twice for the same cause.
     for rule in by_trigger.get("ambiguous_identity", []):
-        qa, qb = result.quarantined_a, result.quarantined_b
-        ids_a = identities(qa, key_a) if not qa.empty else []
-        ids_b = identities(qb, key_b) if not qb.empty else []
-        rows_qa = rows_of("quarantined_a", len(qa))
-        rows_qb = rows_of("quarantined_b", len(qb))
-        for k in sorted(set(ids_a) | set(ids_b)):
-            ia = [i for i, x in enumerate(ids_a) if x == k]
-            ib = [i for i, x in enumerate(ids_b) if x == k]
-            first, side = (qa.iloc[ia[0]], "source") if ia else (qb.iloc[ib[0]], "comparison")
-            cols = key_a if side == "source" else key_b
-            rid = display_key([first[c] for c in cols])
-            emit(rule, k, rid, ctx.name_for(side, first), "Both" if ia and ib else side.title(),
-                 key_label_a if ia else "", f"{len(ia)} row(s)" if ia else "",
-                 key_label_b if ib else "", f"{len(ib)} row(s)" if ib else "",
-                 src_row=", ".join(str(rows_qa[i]) for i in ia),
-                 cmp_row=", ".join(str(rows_qb[i]) for i in ib),
-                 context=ctx.context_for(side, first))
+        dup_ids_a = set(identities(result.duplicates_a, key_a)) if not result.duplicates_a.empty else set()
+        dup_ids_b = set(identities(result.duplicates_b, key_b)) if not result.duplicates_b.empty else set()
+        for side, df, cols, rows_name, own_dups, label, other in (
+            ("source", result.quarantined_a, key_a, "quarantined_a", dup_ids_a, key_label_a, "Comparison"),
+            ("comparison", result.quarantined_b, key_b, "quarantined_b", dup_ids_b, key_label_b, "Source"),
+        ):
+            if rule.dataset not in (side, "both") or df.empty:
+                continue
+            ids = identities(df, cols)
+            rows = rows_of(rows_name, len(df))
+            for i, (_, row) in enumerate(df.iterrows()):
+                if ids[i] in own_dups:
+                    continue
+                rid = display_key([row[c] for c in cols])
+                note = f"The identifier is duplicated in the {other} dataset."
+                if side == "source":
+                    emit(rule, ids[i], rid, ctx.name_for(side, row), "Source", label, rid,
+                         src_row=rows[i], context=ctx.context_for(side, row), extra_why=note)
+                else:
+                    emit(rule, ids[i], rid, ctx.name_for(side, row), "Comparison", "", "", label, rid,
+                         cmp_row=rows[i], context=ctx.context_for(side, row), extra_why=note)
 
     # --- Missing and partial identifiers ------------------------------------
     for trig, df_a, df_b, rn_a, rn_b in (
@@ -750,23 +790,28 @@ def classify_exceptions(
                 for i, (_, row) in enumerate(df.iterrows()):
                     shown = display_key([row[c] for c in cols])
                     if trig == "missing_key":
-                        # A partially blank key excluded under the 'exclude' policy
-                        # keeps its real identity; a fully blank key is per-row.
-                        if all(_blank(row[c]) for c in cols):
-                            rid = f"(missing identifier) {side.title()} row {rows[i]}"
-                            identity = f"missing:{side}:{rows[i] if rows[i] != '' else i}"
-                        else:
-                            rid = shown
-                            identity = identities(df.iloc[[i]], cols)[0]
+                        # Partially blank keys excluded under the 'exclude' policy are
+                        # also listed in blank_keys; they are reported once, by the
+                        # partial_key trigger, so the same row is not reported twice.
+                        if not all(_blank(row[c]) for c in cols):
+                            continue
+                        rid = f"(missing identifier) {side.title()} row {rows[i]}"
+                        identity = f"missing:{side}:{rows[i] if rows[i] != '' else i}"
                     else:
                         rid, identity = shown, ids[i]
                     value = shown if trig == "partial_key" else "(blank)"
+                    note = ""
+                    if trig == "partial_key":
+                        note = ("The record was excluded from matching."
+                                if result.partial_key_policy == "exclude"
+                                else "The record was matched on the populated key parts.")
                     if side == "source":
                         emit(rule, identity, rid, ctx.name_for(side, row), "Source", label, value,
-                             src_row=rows[i], context=ctx.context_for(side, row))
+                             src_row=rows[i], context=ctx.context_for(side, row), extra_why=note)
                     else:
                         emit(rule, identity, rid, ctx.name_for(side, row), "Comparison", "", "",
-                             label, value, cmp_row=rows[i], context=ctx.context_for(side, row))
+                             label, value, cmp_row=rows[i], context=ctx.context_for(side, row),
+                             extra_why=note)
 
     # --- Identical names on unmatched records (review only) -----------------
     for rule in by_trigger.get("unmatched_name_overlap", []):
@@ -788,18 +833,27 @@ def classify_exceptions(
                 b_by_name.setdefault(n, []).append(j)
         ids_a, ids_b = identities(oa, key_a), identities(ob, key_b)
         rows_a, rows_b = rows_of("only_in_a", len(oa)), rows_of("only_in_b", len(ob))
+        rid_a = [display_key([r[c] for c in key_a]) for _, r in oa.iterrows()]
+        rid_b = [display_key([r[c] for c in key_b]) for _, r in ob.iterrows()]
+        pairs_for_b: Dict[int, List[int]] = {}
         for i, (_, row) in enumerate(oa.iterrows()):
             n = norm_name(row, cols_a)
-            for j in b_by_name.get(n, []) if n else []:
-                brow = ob.iloc[j]
-                rid_a = display_key([row[c] for c in key_a])
-                rid_b = display_key([brow[c] for c in key_b])
-                emit(rule, ids_a[i], rid_a, " ".join(_clean(row[c]) for c in cols_a).strip(), "Both",
-                     key_label_a, rid_a, key_label_b, rid_b, src_row=rows_a[i], cmp_row=rows_b[j],
-                     context=ctx.context_for("source", row))
-                emit(rule, ids_b[j], rid_b, " ".join(_clean(brow[c]) for c in cols_b).strip(), "Both",
-                     key_label_a, rid_a, key_label_b, rid_b, src_row=rows_a[i], cmp_row=rows_b[j],
-                     context=ctx.context_for("comparison", brow))
+            js = b_by_name.get(n, []) if n else []
+            if not js:
+                continue
+            for j in js:
+                pairs_for_b.setdefault(j, []).append(i)
+            # One exception per record; all same-name counterparts listed.
+            emit(rule, ids_a[i], rid_a[i], " ".join(_clean(row[c]) for c in cols_a).strip(), "Both",
+                 key_label_a, rid_a[i], key_label_b, ", ".join(rid_b[j] for j in js),
+                 src_row=rows_a[i], cmp_row=", ".join(str(rows_b[j]) for j in js),
+                 context=ctx.context_for("source", row))
+        for j in sorted(pairs_for_b):
+            brow, iis = ob.iloc[j], pairs_for_b[j]
+            emit(rule, ids_b[j], rid_b[j], " ".join(_clean(brow[c]) for c in cols_b).strip(), "Both",
+                 key_label_a, ", ".join(rid_a[i] for i in iis), key_label_b, rid_b[j],
+                 src_row=", ".join(str(rows_a[i]) for i in iis), cmp_row=rows_b[j],
+                 context=ctx.context_for("comparison", brow))
 
     # --- Parse warnings -----------------------------------------------------
     pi = result.compare_parse_issues
@@ -811,7 +865,7 @@ def classify_exceptions(
             rid, mrow, ra, rb = matched_info.get(identity, (str(identity), None, "", ""))
             emit(rule, identity, rid,
                  ctx.name_for("source", mrow, matched=True) if mrow is not None else "", "Both",
-                 p["column_a"], _clean(p["value_a"]), p["column_b"], _clean(p["value_b"]),
+                 p["column_a"], _orig(p["value_a"]), p["column_b"], _orig(p["value_b"]),
                  src_row=ra, cmp_row=rb, extra_why=str(p["issue"]),
                  context=ctx.context_for("source", mrow, matched=True) if mrow is not None else None)
 
@@ -821,10 +875,16 @@ def classify_exceptions(
     if records:
         reg = pd.DataFrame(records)
         reg["_p"] = reg["Priority"].map(_PRIORITY_ORDER)
-        reg = reg.sort_values(["_p", "Exception Category", "Record Identifier", "Source Field"],
-                              kind="stable").drop(columns="_p").reset_index(drop=True)
+        reg = reg.sort_values(
+            ["_p", "Exception Category", "Record Identifier", "Dataset", "Source Field", "Comparison Field"],
+            kind="stable").drop(columns="_p").reset_index(drop=True)
         reg["Exception Key"] = (reg["Rule ID"] + "::" + reg["Record Identifier"].astype(str) + "::"
+                                + reg["Dataset"] + "::"
                                 + reg["Source Field"].astype(str) + "::" + reg["Comparison Field"].astype(str))
+        # Safety net: identical keys (e.g. two rows with the same partially blank
+        # key) get a deterministic occurrence suffix so every key is unique.
+        occ = reg.groupby("Exception Key").cumcount()
+        reg.loc[occ > 0, "Exception Key"] = reg["Exception Key"] + "::" + (occ + 1).astype(str)
         reviews = review_statuses or {}
         reg["Review Status"] = reg["Exception Key"].map(lambda k: reviews.get(k, DEFAULT_REVIEW_STATUS))
         reg["Reviewer Notes"] = ""

@@ -92,3 +92,17 @@ def test_standard_workbook_still_11_sheets_with_policies():
                   partial_key_policy="exclude")
     wb = load_workbook(io.BytesIO(export_to_excel(r)))
     assert len(wb.sheetnames) == 11
+
+
+def test_uploaded_formula_text_is_not_executable_in_workbook():
+    import zipfile
+    a = pd.DataFrame({"id": ["1", "2"], "v": ['=HYPERLINK("http://x","y")', "=1+1"]})
+    data = export_to_excel(run_delta(a, a.copy(), ["id"], ["id"], ["v"], ["v"]))
+    wb = load_workbook(io.BytesIO(data))
+    for ws in wb.worksheets:
+        for row in ws.iter_rows():
+            for cell in row:
+                assert cell.data_type != "f", (ws.title, cell.coordinate)
+    assert wb["Matched Records"]["B2"].value == '=HYPERLINK("http://x","y")'
+    z = zipfile.ZipFile(io.BytesIO(data))
+    assert not any("<f>" in z.read(n).decode() for n in z.namelist() if n.startswith("xl/worksheets/"))

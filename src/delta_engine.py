@@ -32,6 +32,8 @@ FIELD_DIFFERENCE_COLUMNS = [
     "Comparison Value (Original)",
     "Source Value (Compared As)",
     "Comparison Value (Compared As)",
+    "Source Row",
+    "Comparison Row",
 ]
 
 
@@ -253,6 +255,7 @@ def run_delta(
     # --- Matched records (side-by-side) ------------------------------------
     matched_a_rows = a_dedup[a_dedup["__key__"].isin(common_keys)]
     row_numbers["matched_a"] = [int(i) + 1 for i in matched_a_rows.index]
+    a_pos = {k: int(i) + 1 for i, k in zip(matched_a_rows.index, matched_a_rows["__key__"])}
     matched_a = matched_a_rows.set_index("__key__")
     matched_b = b_dedup[b_dedup["__key__"].isin(common_keys)].set_index("__key__")
     b_pos = {k: int(i) + 1 for i, k in zip(b_dedup.index, b_dedup["__key__"])}
@@ -268,7 +271,7 @@ def run_delta(
     # --- Changed records ---------------------------------------------------
     changed, parse_issues, field_diffs = _find_changed(
         matched_a, matched_b, common_keys,
-        key_cols_a, rules,
+        key_cols_a, rules, row_pos=(a_pos, b_pos),
     )
 
     parse_issues_df = pd.DataFrame(parse_issues) if parse_issues else None
@@ -382,6 +385,7 @@ def _find_changed(
     common_keys: set,
     key_cols_a: List[str],
     rules: List[dict],
+    row_pos: Optional[tuple] = None,
 ):
     """
     Return (changed_df, parse_issue_list) where any compared field differs.
@@ -410,6 +414,8 @@ def _find_changed(
         row_a = matched_a.loc[key]
         row_b = matched_b.loc[key]
         record_key = display_key([row_a.get(kc, "") for kc in key_cols_a])
+        src_row = row_pos[0].get(key, "") if row_pos else ""
+        cmp_row = row_pos[1].get(key, "") if row_pos else ""
 
         diffs = {}
         for rule in prepared:
@@ -442,6 +448,8 @@ def _find_changed(
                     "Comparison Value (Original)": val_b,
                     "Source Value (Compared As)": "" if str_a == BLANK else str_a,
                     "Comparison Value (Compared As)": "" if str_b == BLANK else str_b,
+                    "Source Row": src_row,
+                    "Comparison Row": cmp_row,
                 })
 
         if diffs:

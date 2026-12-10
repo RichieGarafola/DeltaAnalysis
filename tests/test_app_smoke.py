@@ -112,7 +112,10 @@ def test_mapping_suggestions_for_differently_named_columns(pipeline):
 def test_strict_identity_defaults_and_counts(pipeline):
     matched, total, unique = pipeline.session_state["counts"]
     assert matched == 11  # strict duplicate quarantine is the Operational default
-    assert total > unique > 0
+    # Documented demo result is 26 / 17 with three required fields ticked. The
+    # UI defaults leave Required unticked, which removes the 4 required-field
+    # exceptions; E1014 had no other exception, so unique records drop to 16.
+    assert (total, unique) == (22, 16)
 
 
 def test_action_required_filters_present(pipeline):

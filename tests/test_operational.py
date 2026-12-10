@@ -136,8 +136,11 @@ class TestOneSidedAndIdentity:
         reg = op.register
         dup = reg[reg["Exception Category"] == "Duplicate Employee Identifier"]
         assert dup["Record Identifier"].tolist() == ["E1"] and dup.iloc[0]["Source Row"] == "1, 2"
+        # The duplicated side is reported once as a duplicate; the single
+        # counterpart in the other dataset is reported as excluded.
         amb = reg[reg["Exception Category"] == "Excluded From Matching (Ambiguous Identifier)"]
-        assert amb["Record Identifier"].tolist() == ["E1"] and amb.iloc[0]["Dataset"] == "Both"
+        assert amb["Record Identifier"].tolist() == ["E1"] and amb.iloc[0]["Dataset"] == "Comparison"
+        assert amb.iloc[0]["Comparison Row"] == 1
         miss = reg[reg["Exception Category"] == "Missing Employee Identifier"]
         assert len(miss) == 2  # one per dataset; counted as distinct records
         assert miss["Record Identifier"].nunique() == 2
@@ -157,9 +160,9 @@ class TestOneSidedAndIdentity:
         reg = op.register
         partial = reg[reg["Exception Category"] == "Incomplete Composite Identifier"]
         assert partial["Record Identifier"].tolist() == ["E1 | (blank)", "E1 | (blank)"]
-        missing = reg[reg["Exception Category"] == "Missing Employee Identifier"]
-        # excluded partial keys keep their (partial) identity, not a row-based one
-        assert set(missing["Record Identifier"]) == {"E1 | (blank)"}
+        # Reported once (as incomplete), not also as a missing identifier.
+        assert "Missing Employee Identifier" not in set(reg["Exception Category"])
+        assert all("excluded from matching" in w for w in partial["Why Action Is Required"])
         assert op.unique_records == 1
 
 
@@ -278,3 +281,68 @@ class TestSuggestions:
     def test_ambiguous_mapping_left_unmapped(self):
         m = suggest_column_mapping(["Dept"], ["Division", "Org Unit"])
         assert m == {}
+
+
+class TestReleaseReviewFixes:
+    def test_original_values_preserved_verbatim(self):
+        a = pd.DataFrame({"id": ["1"], "s": ["N/A"]})
+        b = pd.DataFrame({"id": ["1"], "s": ["Active"]})
+        reg = classify_exceptions(run_delta(a, b, ["id"], ["id"], ["s"], ["s"]),
+                                  field_roles={"status": ["s"]}).register
+        row = reg.iloc[0]
+        assert row["Exception Category"] == "Missing Employment Status"
+        assert row["Source Value"] == "N/A"  # shown as uploaded, not ''
+
+    def test_required_blank_shows_token_treated_as_blank(self):
+        a = pd.DataFrame({"id": ["1"], "d": ["null"]})
+        rules = default_operational_rules({}, ["d"], [])
+        reg = classify_exceptions(run_delta(a, a.copy(), ["id"], ["id"]), rules).register
+        req = reg[reg["Exception Category"] == "Missing Required Field"]
+        assert req["Source Value"].tolist() == ["null (treated as blank)"]
+
+    def test_disabling_all_rules_for_a_field_suppresses_it(self):
+        a = pd.DataFrame({"id": ["1"], "s": ["A"]})
+        b = pd.DataFrame({"id": ["1"], "s": ["B"]})
+        rules = default_operational_rules({"status": ["s"]})
+        for r in rules:
+            if r.rule_id.startswith("OP-STATUS"):
+                r.enabled = False
+        reg = classify_exceptions(run_delta(a, b, ["id"], ["id"], ["s"], ["s"]), rules).register
+        assert "Other Field Difference" not in set(reg["Exception Category"])
+
+    def test_duplicate_rule_ids_rejected(self):
+        rules = default_operational_rules({}) + [ExceptionRule("OP-SRC-ONLY", "X", "source_only")]
+        a = pd.DataFrame({"id": ["1"]})
+        with pytest.raises(ValueError, match="Duplicate rule_id"):
+            classify_exceptions(run_delta(a, a, ["id"], ["id"]), rules)
+
+    def test_name_overlap_one_exception_per_record(self):
+        a = pd.DataFrame({"id": ["A1"], "n": ["Sam Lee"]})
+        b = pd.DataFrame({"id": ["B1", "B2"], "n": ["Sam Lee", "sam  lee"]})
+        reg = classify_exceptions(run_delta(a, b, ["id"], ["id"], ["n"], ["n"]),
+                                  field_roles={"name": ["n"]}).register
+        ov = reg[reg["Exception Category"] == "Possible Identifier Discrepancy"]
+        assert sorted(ov["Record Identifier"]) == ["A1", "B1", "B2"]
+        a1 = ov[ov["Record Identifier"] == "A1"].iloc[0]
+        assert a1["Comparison Value"] == "B1, B2"
+
+    def test_exception_keys_unique_even_with_repeated_partial_keys(self):
+        a = pd.DataFrame({"e": ["E1", "E1"], "o": ["", ""]})
+        r = run_delta(a, a.iloc[[0]], ["e", "o"], ["e", "o"], partial_key_policy="exclude")
+        reg = classify_exceptions(r).register
+        assert reg["Exception Key"].is_unique
+        assert reg["Exception ID"].is_unique
+
+    def test_classification_is_deterministic(self):
+        a, b = _frames()
+        r1 = classify_exceptions(_run(a, b), field_roles=ROLES).register
+        r2 = classify_exceptions(_run(a, b), field_roles=ROLES).register
+        pd.testing.assert_frame_equal(r1, r2)
+
+    def test_row_order_does_not_change_classification(self):
+        a, b = _frames()
+        r1 = classify_exceptions(_run(a, b), field_roles=ROLES).register
+        r2 = classify_exceptions(_run(a.iloc[::-1], b.iloc[::-1]), field_roles=ROLES).register
+        cols = ["Record Identifier", "Exception Category", "Source Value", "Comparison Value"]
+        key = lambda df: sorted(map(tuple, df[cols].values.tolist()))
+        assert key(r1) == key(r2)
