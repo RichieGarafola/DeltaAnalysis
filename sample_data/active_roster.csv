@@ -1,0 +1,18 @@
+Employee ID,Employee Name,Employment Status,Department,Contract Number,Supervisor,Job Title,Employment Type,Effective Date
+E1001,Avery Quill,Active,Analytics,CTR-DEMO-001,Morgan Vale,Data Analyst,Full Time,2025-01-06
+E1002,Blake Ferro,Active,Finance Ops,CTR-DEMO-002,Riley Stone,Staff Accountant,FT,2025-02-03
+E1003,Casey Lark,Active,Analytics,CTR-DEMO-001,Morgan Vale,Data Engineer,Full Time,2025-01-13
+E1004,Dana Whitfield,Active,Field Services,CTR-DEMO-004,Sam Okafor,Field Technician,Full Time,2025-03-10
+E1005,Emery Holt,Active,Analytics,CTR-DEMO-001,Morgan Vale,Report Developer,Full Time,2025-01-20
+E1006,Finley Brook,Active,Finance Ops,CTR-DEMO-002,Morgan Vale,Payroll Specialist,PT,2025-02-17
+E1007,Gray Allen,Active,Field Services,CTR-DEMO-004,Sam Okafor,Dispatcher,Full Time,2025-03-03
+E1008,Harper Quinn,Active,Analytics,CTR-DEMO-001,Morgan Vale,BI Analyst,Full Time,2025-04-01
+E1008,Harper Quinn,Active,Field Services,CTR-DEMO-004,Sam Okafor,BI Analyst,Full Time,2025-04-01
+E1009,Indigo Reyes,Active,Finance Ops,CTR-DEMO-002,Riley Stone,AP Clerk,Full Time,2025-04-14
+E1011,Kai Sutton,Active,Analytics,CTR-DEMO-001,Morgan Vale,Data Analyst,Full Time,2025-05-05
+E1012,Morgan Ellery,Active,Field Services,CTR-DEMO-004,Sam Okafor,Field Technician,Full Time,2025-05-12
+E1013,Nico Brandt,Active,,CTR-DEMO-002,Riley Stone,Budget Analyst,Full Time,2025-05-19
+E1014,Oakley Ward,Active,Analytics,,Morgan Vale,Data Steward,Part Time,2025-06-02
+E1015,Parker Lin,Active,Analytics,CTR-DEMO-001,Morgan Vale,Analytics Lead,Full Time,2025-06-09
+,Lane Porter,Active,Finance Ops,CTR-DEMO-002,Riley Stone,Staff Accountant,Full Time,2025-06-16
+E1016,Quinn Adair,Active,Field Services,CTR-DEMO-004,Sam Okafor,Field Supervisor,Full Time,2025-06-23

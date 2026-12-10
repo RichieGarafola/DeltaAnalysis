@@ -17,6 +17,7 @@ from openpyxl.styles import Alignment, Font, PatternFill, Border, Side
 from openpyxl.utils import get_column_letter
 
 from src.delta_engine import DeltaResult
+from src.normalization import BLANK, normalize_key_value
 
 
 # ---------------------------------------------------------------------------
@@ -45,7 +46,30 @@ _HEADER_COLORS = {
     "Source Duplicate Keys":            COLORS["slate"],
     "Comparison Duplicate Keys":        COLORS["slate"],
     "Data Quality Flags":               COLORS["slate"],
+    "Operational Summary":              COLORS["slate"],
+    "Action Required Register":         COLORS["navy"],
+    "Field-Level Differences":          COLORS["med_blue"],
+    "Identity Reviews":                 COLORS["slate"],
+    "Exception Rules":                  COLORS["slate"],
 }
+
+# Sheets added to the workbook only when an operational result is supplied.
+OPERATIONAL_SHEETS = [
+    "Operational Summary",
+    "Action Required Register",
+    "Field-Level Differences",
+    "Identity Reviews",
+    "Exception Rules",
+]
+
+# Shown in the operational workbook and dashboard. Keep factual: the tool
+# reports data discrepancies; it makes no personnel determinations.
+OPERATIONAL_DISCLAIMER = (
+    "This register lists data discrepancies between two datasets under the comparison "
+    "and classification rules recorded in this workbook. It does not determine employment, "
+    "eligibility, clearance, access or compliance status. Each item requires review against "
+    "the authoritative system of record before any action is taken."
+)
 
 _ROW_FILL_COLORS = {
     "Source Only Records":              COLORS["pale_blue"],
@@ -83,8 +107,65 @@ def build_summary_df(result: DeltaResult) -> pd.DataFrame:
         ("Source Missing Keys",                    len(result.blank_keys_a),  pct(len(result.blank_keys_a), total_a)),
         ("Comparison Missing Keys",                len(result.blank_keys_b),  pct(len(result.blank_keys_b), total_b)),
     ]
+    for label, n, denom in _v2_count_rows(result):
+        rows.append((label, n, pct(n, denom)))
 
     return pd.DataFrame(rows, columns=["Metric", "Count", "% of Dataset Total"])
+
+
+def _v2_count_rows(result: DeltaResult) -> list:
+    """Extra count rows for v2.0 identity safeguards, shown only when relevant."""
+    rows = []
+    n_pa, n_pb = len(result.partial_keys_a), len(result.partial_keys_b)
+    if n_pa or n_pb or result.partial_key_policy != "flag":
+        rows += [("Source Partial Composite Keys", n_pa, result.total_a),
+                 ("Comparison Partial Composite Keys", n_pb, result.total_b)]
+    if result.duplicate_policy == "quarantine":
+        rows += [("Source Quarantined Records", len(result.quarantined_a), result.total_a),
+                 ("Comparison Quarantined Records", len(result.quarantined_b), result.total_b)]
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# Public: data quality flags
+# ---------------------------------------------------------------------------
+
+def build_data_quality_df(
+    result: DeltaResult,
+    file_a_name: str = "Source Dataset",
+    file_b_name: str = "Comparison Dataset",
+) -> pd.DataFrame:
+    """
+    Rows with identifier problems, one row per affected data row.
+
+    Flags:
+      Missing Identifier                              every key part blank
+      Partially Missing Composite Identifier (...)    some key parts blank;
+                                                      suffix says whether the
+                                                      row was matched or excluded
+      Ambiguous Identifier (excluded from matching)   duplicate_policy='quarantine'
+    """
+    rows: list[dict] = []
+
+    def _flag_blank(row, key_cols):
+        if all(normalize_key_value(row.get(c)) == BLANK for c in key_cols):
+            return "Missing Identifier"
+        return "Partially Missing Composite Identifier (excluded from matching)"
+
+    for side, name, blank, partial, quarantined, keys in (
+        ("Source", file_a_name, result.blank_keys_a, result.partial_keys_a, result.quarantined_a, result.key_cols_a),
+        ("Comparison", file_b_name, result.blank_keys_b, result.partial_keys_b, result.quarantined_b, result.key_cols_b),
+    ):
+        for _, row in blank.iterrows():
+            rows.append({"Dataset": side, "Filename": name, "Flag": _flag_blank(row, keys), **row.to_dict()})
+        if result.partial_key_policy == "flag":
+            for _, row in partial.iterrows():
+                rows.append({"Dataset": side, "Filename": name,
+                             "Flag": "Partially Missing Composite Identifier (matched)", **row.to_dict()})
+        for _, row in quarantined.iterrows():
+            rows.append({"Dataset": side, "Filename": name,
+                         "Flag": "Ambiguous Identifier (excluded from matching)", **row.to_dict()})
+    return pd.DataFrame(rows) if rows else pd.DataFrame(columns=["Dataset", "Filename", "Flag"])
 
 
 # ---------------------------------------------------------------------------
@@ -127,6 +208,7 @@ def export_to_excel(
     file_b_name: str = "Comparison Dataset",
     source_prep_metadata: Optional[dict] = None,
     comparison_prep_metadata: Optional[dict] = None,
+    operational=None,
 ) -> bytes:
     """
     Build a polished, multi-tab Excel workbook from a DeltaResult.
@@ -135,29 +217,31 @@ def export_to_excel(
     source_prep_metadata / comparison_prep_metadata : optional dicts from
     prepare_dataframe_from_raw; when provided, their contents are appended
     to the Analysis Metadata tab.
+
+    operational : optional OperationalResult (src.operational). When given,
+    the five OPERATIONAL_SHEETS are added; the eleven standard sheets are
+    always present and unchanged in structure.
     """
     run_timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
 
     narrative    = _build_narrative(result, file_a_name, file_b_name, run_timestamp)
     delta_counts = _build_delta_counts_df(result)
 
-    # Data Quality Flags: rows excluded due to missing match key identifiers
-    dq_rows: list[dict] = []
-    for _, row in result.blank_keys_a.iterrows():
-        dq_rows.append({"Dataset": "Source", "Filename": file_a_name, "Flag": "Missing Identifier", **row.to_dict()})
-    for _, row in result.blank_keys_b.iterrows():
-        dq_rows.append({"Dataset": "Comparison", "Filename": file_b_name, "Flag": "Missing Identifier", **row.to_dict()})
-    dq_df = pd.DataFrame(dq_rows) if dq_rows else pd.DataFrame(columns=["Dataset", "Filename", "Flag"])
+    dq_df = build_data_quality_df(result, file_a_name, file_b_name)
 
     metadata_df = _build_metadata_df(
         result, file_a_name, file_b_name, run_timestamp,
-        source_prep_metadata, comparison_prep_metadata,
+        source_prep_metadata, comparison_prep_metadata, operational,
     )
-    rules_df    = _build_rules_df(result)
+    rules_df    = _build_rules_df(result, operational)
 
     buffer = io.BytesIO()
     with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
         _write_narrative(narrative, writer)
+        if operational is not None:
+            _build_operational_summary_df(result, operational, file_a_name, file_b_name).to_excel(
+                writer, sheet_name="Operational Summary", index=False)
+            _write_sheet(operational.register_for_display(), writer, "Action Required Register")
         metadata_df.to_excel(writer,            sheet_name="Analysis Metadata",     index=False)
         rules_df.to_excel(writer,               sheet_name="Comparison Rules",      index=False)
         delta_counts.to_excel(writer,           sheet_name="Delta Counts",          index=False)
@@ -168,6 +252,11 @@ def export_to_excel(
         _write_sheet(result.duplicates_a, writer, "Source Duplicate Keys")
         _write_sheet(result.duplicates_b, writer, "Comparison Duplicate Keys")
         _write_sheet(dq_df,               writer, "Data Quality Flags")
+        if operational is not None:
+            _write_sheet(result.field_differences, writer, "Field-Level Differences")
+            _write_sheet(build_identity_reviews_df(result), writer, "Identity Reviews")
+            from src.operational import rules_to_frame
+            _write_sheet(_rules_sheet(rules_to_frame(operational.rules)), writer, "Exception Rules")
 
     # Post-process: styling
     buffer.seek(0)
@@ -252,8 +341,15 @@ def _build_narrative(
         duplicates = (
             f"{n_dup_a:,} source record(s) and {n_dup_b:,} comparison record(s) share a "
             f"match key with at least one other row in the same dataset. All duplicate rows are "
-            f"documented in the identifier worksheets; only the first occurrence of each "
-            f"identifier was used in the matching process. Duplicate submissions should be "
+            f"documented in the identifier worksheets; "
+            + (
+                f"under strict duplicate handling, no duplicated identifier was matched: "
+                f"{len(result.quarantined_a):,} source and {len(result.quarantined_b):,} comparison "
+                f"row(s) were excluded from matching and listed in the Data Quality Flags worksheet. "
+                if result.duplicate_policy == "quarantine" else
+                f"only the first occurrence of each identifier was used in the matching process. "
+            )
+            + f"Duplicate submissions should be "
             f"investigated and resolved in the source system prior to any official reporting."
         )
     else:
@@ -287,6 +383,15 @@ def _build_narrative(
         f"(4) Resolve all data quality flags (duplicate identifiers and missing key values) "
         f"at the source system level."
     )
+
+    n_pa, n_pb = len(result.partial_keys_a), len(result.partial_keys_b)
+    if n_pa or n_pb:
+        handling = ("were excluded from matching" if result.partial_key_policy == "exclude"
+                    else "were matched using the populated key parts and are flagged for review")
+        blanks += (
+            f" In addition, {n_pa:,} source and {n_pb:,} comparison record(s) had a partially "
+            f"blank composite identifier; these {handling}."
+        )
 
     return [
         ("Analysis Overview",       overview),
@@ -334,6 +439,7 @@ def _build_metadata_df(
     run_timestamp: str,
     source_prep_metadata: Optional[dict] = None,
     comparison_prep_metadata: Optional[dict] = None,
+    operational=None,
 ) -> pd.DataFrame:
     """Tabular run metadata for the Analysis Metadata tab."""
     rows = [
@@ -350,7 +456,19 @@ def _build_metadata_df(
         ("Comparison Fields (Comparison)",  ", ".join(result.compare_cols_b) if result.compare_cols_b else "None configured"),
         ("Comparison Rules Applied",        str(len(result.comparison_rules))),
         ("Parse Warnings",                  str(len(result.compare_parse_issues)) if result.compare_parse_issues is not None else "0"),
+        ("Duplicate Key Handling",          _POLICY_LABELS[result.duplicate_policy]),
+        ("Partially Blank Composite Keys",  _POLICY_LABELS[result.partial_key_policy]),
     ]
+    if operational is not None:
+        rows += [
+            ("Analysis Profile",            operational.profile.title()),
+            ("Exception Rules Applied",     str(sum(1 for r in operational.rules
+                                                    if r.enabled and operational.profile in r.profiles))),
+            ("Total Exceptions",            str(operational.total_exceptions)),
+            ("Unique Affected Records",     str(operational.unique_records)),
+        ]
+        for role, cols in operational.field_roles.items():
+            rows.append((f"Field Role: {role}", ", ".join(cols)))
 
     def _prep_rows(meta: dict, prefix: str) -> list:
         h = meta.get("header_row_selected", 0)
@@ -376,8 +494,21 @@ def _build_metadata_df(
     return pd.DataFrame(rows, columns=["Parameter", "Value"])
 
 
-def _build_rules_df(result: DeltaResult) -> pd.DataFrame:
-    """Tabular view of every comparison rule."""
+_POLICY_LABELS = {
+    "keep_first": "Keep first occurrence (v1 default)",
+    "quarantine": "Strict: exclude ambiguous identifiers from matching",
+    "flag": "Match on populated parts and flag",
+    "exclude": "Strict: exclude from matching",
+}
+
+
+def _build_rules_df(result: DeltaResult, operational=None) -> pd.DataFrame:
+    """Tabular view of every comparison rule (field mapping and settings).
+
+    Text-normalization columns appear only when at least one rule sets a
+    text option, and a Field Role column only for operational runs, so the
+    v1.x layout is unchanged for v1.x configurations.
+    """
     if not result.comparison_rules:
         return pd.DataFrame(
             [["No comparison rules configured."]],
@@ -392,7 +523,102 @@ def _build_rules_df(result: DeltaResult) -> pd.DataFrame:
             "Tolerance":        rule.get("tolerance", "") if rule.get("tolerance") is not None else "",
             "Date Mode":        rule.get("date_mode", "") if rule.get("date_mode") is not None else "",
         })
+    from src.comparison import _has_text_options
+    if any(r.get("type", "text") == "text" and _has_text_options(r) for r in result.comparison_rules):
+        for row, rule in zip(rows, result.comparison_rules):
+            is_text = rule.get("type", "text") == "text"
+            aliases = rule.get("aliases") or {}
+            row["Text Mode"] = (rule.get("text_mode") or "normalized") if is_text else ""
+            row["Case Insensitive"] = ("Yes" if rule.get("case_insensitive") else "No") if is_text else ""
+            row["Collapse Whitespace"] = ("Yes" if rule.get("collapse_whitespace") else "No") if is_text else ""
+            row["Aliases"] = "; ".join(f"{k} = {v}" for k, v in aliases.items()) if is_text else ""
+    if operational is not None:
+        role_of = {c: role for role, cols in operational.field_roles.items() for c in cols}
+        for row in rows:
+            row["Field Role"] = role_of.get(row["Source Field"], "")
     return pd.DataFrame(rows)
+
+
+def _rules_sheet(df: pd.DataFrame) -> pd.DataFrame:
+    """Readable column headers for the Exception Rules sheet."""
+    return df.rename(columns={
+        "rule_id": "Rule ID", "category": "Exception Category", "trigger": "Trigger",
+        "priority": "Priority", "explanation": "Why Action Is Required",
+        "recommended_action": "Recommended Follow-Up", "source_fields": "Source Fields",
+        "comparison_fields": "Comparison Fields", "condition": "Condition",
+        "dataset": "Dataset", "profiles": "Profiles", "enabled": "Enabled",
+    })
+
+
+def build_identity_reviews_df(result: DeltaResult) -> pd.DataFrame:
+    """
+    One row per data row with an identity issue, with its row number.
+
+    Covers duplicate, missing, partially blank and quarantined identifiers.
+    Row numbers are 1-based positions in the prepared dataset (header row
+    excluded).
+    """
+    from src.normalization import display_key
+
+    cols = ["Dataset", "Review Type", "Record Identifier", "Row Number", "Handling"]
+    rn = result.row_numbers or {}
+    rows: list[dict] = []
+    dup_handling = ("Excluded from matching" if result.duplicate_policy == "quarantine"
+                    else "First occurrence used for matching")
+    partial_handling = ("Excluded from matching" if result.partial_key_policy == "exclude"
+                        else "Matched on populated parts")
+    for side, keys, sets in (
+        ("Source", result.key_cols_a, [
+            ("Duplicate Identifier", result.duplicates_a, "duplicates_a", dup_handling),
+            ("Missing Identifier", result.blank_keys_a, "blank_keys_a", "Excluded from matching"),
+            ("Partially Blank Composite Identifier", result.partial_keys_a, "partial_keys_a", partial_handling),
+            ("Ambiguous Identifier", result.quarantined_a, "quarantined_a", "Excluded from matching"),
+        ]),
+        ("Comparison", result.key_cols_b, [
+            ("Duplicate Identifier", result.duplicates_b, "duplicates_b", dup_handling),
+            ("Missing Identifier", result.blank_keys_b, "blank_keys_b", "Excluded from matching"),
+            ("Partially Blank Composite Identifier", result.partial_keys_b, "partial_keys_b", partial_handling),
+            ("Ambiguous Identifier", result.quarantined_b, "quarantined_b", "Excluded from matching"),
+        ]),
+    ):
+        for review, df, rn_name, handling in sets:
+            if df is None or df.empty:
+                continue
+            numbers = rn.get(rn_name) or [""] * len(df)
+            for (_, row), num in zip(df.iterrows(), numbers):
+                rows.append({
+                    "Dataset": side,
+                    "Review Type": review,
+                    "Record Identifier": display_key([row.get(c) for c in keys]),
+                    "Row Number": num,
+                    "Handling": handling,
+                })
+    return pd.DataFrame(rows, columns=cols)
+
+
+def _build_operational_summary_df(result: DeltaResult, operational, file_a_name: str,
+                                  file_b_name: str) -> pd.DataFrame:
+    """Operational Executive Summary: every figure derives from the results."""
+    rows = [
+        ("Notice", "", OPERATIONAL_DISCLAIMER),
+        ("Analysis Profile", operational.profile.title(), ""),
+        ("Source Dataset", file_a_name, f"{result.total_a:,} records"),
+        ("Comparison Dataset", file_b_name, f"{result.total_b:,} records"),
+        ("Matched Records", len(result.matched), "Matched on identifier only, never on name"),
+        ("Source Only Records", len(result.only_in_a), ""),
+        ("Comparison Only Records", len(result.only_in_b), ""),
+        ("Matched Records With Differences", len(result.changed), ""),
+        ("Total Exceptions", operational.total_exceptions,
+         "A record can carry more than one exception"),
+        ("Unique Affected Records", operational.unique_records, ""),
+    ]
+    for _, r in operational.priority_summary.iterrows():
+        rows.append((f"{r['Priority']} Priority Exceptions", int(r["Exceptions"]),
+                     f"{int(r['Unique Records']):,} unique record(s)"))
+    for _, r in operational.category_summary.iterrows():
+        rows.append((f"Category: {r['Exception Category']}", int(r["Exceptions"]),
+                     f"{r['Priority']} priority; {int(r['Unique Records']):,} unique record(s)"))
+    return pd.DataFrame(rows, columns=["Measure", "Value", "Notes"])
 
 
 def _write_narrative(
@@ -435,8 +661,13 @@ def _apply_styles(wb) -> None:
                 if use_fill:
                     cell.fill = use_fill
 
+        if sheet_name == "Operational Summary":
+            ws.column_dimensions["A"].width = 44
+            ws.column_dimensions["B"].width = 28
+            ws.column_dimensions["C"].width = 90
+            ws.row_dimensions[2].height = 75
         # Narrative tab: wider text column, taller rows
-        if sheet_name == "Executive Summary":
+        elif sheet_name == "Executive Summary":
             ws.column_dimensions["A"].width = 28
             ws.column_dimensions["B"].width = 100
             for row_idx in range(2, ws.max_row + 1):
