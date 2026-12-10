@@ -233,6 +233,7 @@ DeltaAnalysis is a **reconciliation aid, not a secured HR information system**.
 Application behaviour:
 
 - **Formula-injection guard:** every workbook cell is written as data. An uploaded value starting with `=` is stored as text and never becomes a live Excel formula. (This also protects the standard 11-tab workbook.) CSV downloads contain the values exactly as uploaded. Open CSVs from untrusted sources with care, or use the Excel export.
+- **Pasted tables** (v2.1) are held in the same session memory as uploads, and are never written to disk, cached or logged. A pasted subset is labelled *Partial selection* by default. The dashboard and workbook then state that one-sided results cover only the pasted records. Spreadsheets copy displayed values, not formulas, so pasting does not add formula-injection risk beyond an uploaded CSV. The Excel guard above applies to pasted data too.
 - Uploaded files are held in memory for the session (`st.session_state`) and are not written to disk or a database by the application.
 - The application does not log record-level values. Exports are generated in memory and downloaded by the user, who is responsible for storing them appropriately.
 - The register describes data discrepancies only. It does not determine termination, eligibility, clearance, access authorization, or any other personnel or compliance status. Every item needs human review against the authoritative system of record.
