@@ -10,6 +10,10 @@
 
 A Python + Streamlit application built for analysts who need to compare two versions of a dataset: financial reconciliation, invoice and payment matching, change tracking between reporting periods, and duplicate identifier checks. Upload a Source Dataset and a Comparison Dataset, define your match keys, and produce a complete delta analysis in seconds.
 
+**New in 2.0: Financial & Operational Data Reconciliation.** An optional **Operational Data** profile reconciles categorical and text-heavy datasets such as an Active Roster vs. an HR system, a roster vs. a contract assignment report, or weekly workforce snapshots. It adds explicit field mapping between differently named columns, configurable text rules (case, whitespace, aliases such as `FT` = `Full Time`), strict identity safeguards, and a configurable **Action Required** register with its own Excel sheets. The General profile and its 11-tab workbook are unchanged. See [docs/OPERATIONAL_RECONCILIATION.md](docs/OPERATIONAL_RECONCILIATION.md).
+
+> **Operational data and privacy.** DeltaAnalysis is a reconciliation aid, not a secured HR information system. **Never upload real employee, HR, personnel-access or other sensitive records to the public demo.** Process authorized operational data with a local installation. A secured organizational deployment would need authentication, access controls, retention controls and a security assessment; see [Security, privacy and deployment](docs/OPERATIONAL_RECONCILIATION.md#8-security-privacy-and-deployment).
+
 ---
 
 ## Try It in Two Minutes (Synthetic Sample Data)
@@ -26,6 +30,8 @@ A Python + Streamlit application built for analysts who need to compare two vers
 | 11 | 10 | 2 | 3 | 7 | 4 | 2 | 1 |
 
 7. Open the **Changed Records** tab to see before/after values. Then click **Download Excel Report** for the 11-tab workbook.
+
+**Operational walkthrough:** upload [`active_roster.csv`](sample_data/active_roster.csv) and [`hr_system_extract.csv`](sample_data/hr_system_extract.csv) (fictional), choose **Operational Data**, and follow [`sample_data/OPERATIONAL_SAMPLE.md`](sample_data/OPERATIONAL_SAMPLE.md). That guide includes the configuration and the expected results.
 
 ### Screenshots
 
@@ -50,6 +56,7 @@ Typical scenarios:
 - **Duplicate submission review:** identify records where the same identifier appears multiple times in the same file
 - **Operational reporting:** produce a leadership-ready delta between two reporting periods
 - **Audit support:** every result category is traceable to its source rows; the Excel export is self-contained and shareable with reviewers and auditors
+- **Workforce and organizational reconciliation (Operational profile):** Active Roster vs. HR system, roster vs. contract assignment report, HR system vs. personnel access roster, roster vs. organizational assignment data, and weekly or monthly snapshot comparisons. Discrepancies are classified into reviewable exceptions. The tool never infers termination, eligibility or access decisions.
 
 ---
 
@@ -65,7 +72,13 @@ Typical scenarios:
 | Large-file safeguards | Warning banner at 100,000 rows; confirmation gate at 500,000 rows; table previews capped at 1,000 rows |
 | Executive Summary | Auto-generated plain-English briefing narrative (every number is derived from the actual results) |
 | 11-tab Excel workbook | Audit-ready export with metadata, comparison rules, delta counts, and per-category data tabs |
-| 266-test suite | Covers normalization, comparison logic, I/O utilities, data preparation, reporting, and end-to-end scenarios |
+| Analysis profiles (v2.0) | **General** (v1 workflow) or **Operational Data** (field-role mapping, strict identity defaults, Action Required register) |
+| Field mapping (v2.0) | Compare differently named columns (`Department` ↔ `Division`), with analyst-confirmed suggestions |
+| Configurable text rules (v2.0) | Exact or normalized, ignore case, collapse internal spaces, value aliases; original values are preserved next to compared values |
+| Identity safeguards (v2.0) | Collision-proof composite keys, partially blank key detection, strict duplicate quarantine, row-number traceability; names never drive matching |
+| Action Required register (v2.0) | Configurable rules (fields, trigger, category, priority, explanation, follow-up, profile); total exceptions vs unique records; filters by category, priority, status, department, contract |
+| Operational workbook (v2.0) | 5 extra tabs: Operational Summary, Action Required Register, Field-Level Differences, Identity Reviews, Exception Rules |
+| 385-test suite | Covers normalization, comparison logic, I/O utilities, data preparation, reporting, operational classification, identity safeguards, Streamlit smoke tests, and end-to-end scenarios |
 
 ---
 
@@ -123,7 +136,10 @@ Opens at `http://localhost:8501`. No configuration file required.
 ## Comparison Modes
 
 ### Text (default)
-All fields default to exact text comparison after whitespace normalization. Leading/trailing spaces and case are preserved as-is.
+All fields default to exact text comparison after whitespace normalization. Leading and trailing spaces are trimmed. Case and internal spacing are significant unless the v2.0 text options below are enabled.
+
+### Text options (v2.0)
+Set under **Advanced Comparison Settings** (General) or **Comparison rules** (Operational): **Exact** mode (compare verbatim), **Ignore letter case**, **Collapse repeated internal spaces**, and **Value aliases** (for all text fields or one field, e.g. `FT` = `Full Time`). Steps run in a fixed order. In the General profile all options are off by default, so v1 results are unchanged. Details: [Comparison rules](docs/OPERATIONAL_RECONCILIATION.md#3-comparison-rules).
 
 ### Numeric
 Strips currency symbols (`$`, `£`, `€`, `¥`), commas, and parenthesised negatives `(1,500.00)` before comparing. A single absolute tolerance (set once under **Advanced Comparison Settings** and applied to every field selected as numeric) allows small rounding differences to be treated as equal. The default of `0.00` requires an exact match.
@@ -184,6 +200,7 @@ If a column header is blank, it is renamed `Unnamed_1`, `Unnamed_2`, etc. If the
 - **10 KPI cards:** Source/Comparison record totals, Source Only, Comparison Only, Matched Records, Changed Records, Source/Comparison Duplicate Keys, Source/Comparison Missing Keys
 - **3 Plotly charts:** Reconciliation Summary bar chart, Match Coverage donut, Field-Level Differences frequency
 - **8 tabbed result tables:** each with a per-category CSV download
+- **Operational profile adds:** Action Required metrics (total exceptions, unique affected records, high priority, categories) and three tabs: **Action Required** (filterable register with a chart), **Field-Level Differences** (original vs compared values), and **Identity Reviews**
 
 ### Excel Workbook (11 tabs)
 
@@ -199,13 +216,23 @@ If a column header is blank, it is renamed `Unnamed_1`, `Unnamed_2`, etc. If the
 | Changed Records | Before/after values for every field-level difference |
 | Source Duplicate Keys | Rows sharing a match key with another row in the Source Dataset |
 | Comparison Duplicate Keys | Rows sharing a match key with another row in the Comparison Dataset |
-| Data Quality Flags | Rows excluded from reconciliation due to blank or null match key values |
+| Data Quality Flags | Rows with blank match keys, plus (v2.0) partially blank composite keys and identifiers excluded as ambiguous |
+
+v2.0 adds rows and columns to these tabs only when they are relevant: identity policies in Analysis Metadata, text options and aliases in Comparison Rules, and partial-key and quarantine counts in Delta Counts. The tab structure is unchanged.
+
+### Operational Workbook (11 + 5 tabs)
+
+With the Operational Data profile, the export adds **Operational Summary**, **Action Required Register**, **Field-Level Differences**, **Identity Reviews**, and **Exception Rules**. The Action Required Register includes a record identifier, an entity name, the category, source and comparison fields and values, why action is required, the recommended follow-up, the priority, and a Review Status (initially `Unreviewed`). See the [exception data dictionary](docs/OPERATIONAL_RECONCILIATION.md#6-exception-data-dictionary).
 
 ---
 
 ## Sample Data
 
-Two scenarios are included to demonstrate the tool without uploading real data.
+Three scenarios are included to demonstrate the tool without uploading real data. All values are fictional.
+
+### Operational: Active Roster vs. HR System (`active_roster.csv` / `hr_system_extract.csv`)
+
+Seventeen records per file with differently named columns. They cover fully matched records, formatting-only differences resolved by text rules and aliases, contract, department, status and supervisor changes, missing statuses, duplicate and missing identifiers, a name review, and same-name records with different IDs. The configuration and expected results are in [`sample_data/OPERATIONAL_SAMPLE.md`](sample_data/OPERATIONAL_SAMPLE.md).
 
 ### Minimal demo (`file_a.csv` / `file_b.csv`)
 
@@ -265,7 +292,7 @@ Expected results:
 pytest tests/ -v
 ```
 
-Expected: **266 tests passing** across eight test modules.
+Expected: **385 tests passing** across fourteen test modules. The 266 v1.x tests are unchanged and still pass.
 
 With coverage:
 
@@ -292,7 +319,9 @@ DeltaAnalysis/
 │   ├── io_utils.py                 # File I/O, raw read, data preparation, sheet names
 │   ├── comparison.py               # Type-aware field comparison (numeric, date, text)
 │   ├── delta_engine.py             # Core comparison engine → DeltaResult dataclass
-│   └── reporting.py                # 11-tab Excel export with Executive Summary narrative
+│   ├── operational.py              # v2.0 exception rules and Action Required classification
+│   ├── ui_operational.py           # v2.0 Streamlit controls for the Operational profile
+│   └── reporting.py                # 11-tab Excel export (+5 operational tabs) with Executive Summary
 ├── tests/
 │   ├── __init__.py
 │   ├── test_normalization.py       # 21 unit tests - key normalization
@@ -302,12 +331,23 @@ DeltaAnalysis/
 │   ├── test_prepare_dataframe.py   # 35 unit tests - raw read, prepare_dataframe, report metadata
 │   ├── test_data_preparation.py    # 41 unit tests - v1.2 data preparation workflow
 │   ├── test_reporting.py           # 40 unit tests - summary and change-frequency tables, Excel export
-│   └── test_e2e_validation.py      # 36 integration tests - full workbook and scenario coverage
+│   ├── test_e2e_validation.py      # 36 integration tests - full workbook and scenario coverage
+│   ├── test_text_rules.py          # 30 tests - case, whitespace, aliases, exact mode, field mapping
+│   ├── test_identity_safeguards.py # 18 tests - key collisions, partial/blank keys, quarantine, traceability
+│   ├── test_operational.py         # 33 tests - exception classification and rule configuration
+│   ├── test_operational_e2e.py     # 20 tests - synthetic Active Roster reconciliation and workbook
+│   ├── test_reporting_v2.py        # 10 tests - v2.0 report additions on the standard workbook
+│   └── test_app_smoke.py           # 8 Streamlit AppTest smoke tests
+├── docs/
+│   └── OPERATIONAL_RECONCILIATION.md  # v2.0 architecture, rules, data dictionary, deployment
 └── sample_data/
     ├── file_a.csv                  # Minimal demo - one of each delta category
     ├── file_b.csv                  # Minimal demo - comparison side
     ├── sample_a.csv                # Invoice register dataset (11-row source)
-    └── sample_b.csv                # Invoice register dataset (10-row comparison)
+    ├── sample_b.csv                # Invoice register dataset (10-row comparison)
+    ├── active_roster.csv           # Operational demo - fictional Active Roster (Source)
+    ├── hr_system_extract.csv       # Operational demo - fictional HR System Extract (Comparison)
+    └── OPERATIONAL_SAMPLE.md       # Operational demo guide and expected results
 ```
 
 ---
@@ -318,11 +358,13 @@ DeltaAnalysis/
 
 **All data is read as strings.** This prevents silent type coercion, a common source of false mismatches when Excel stores numeric IDs (e.g., `1001` read as `1001.0`). Numeric and date parsing is performed explicitly only when the user selects a typed comparison field.
 
-**Composite key support.** Multiple match key columns are concatenated with a `||` separator into a single match key before comparison, preventing collisions between single-column values that happen to share parts.
+**Composite key support.** Multiple match key columns are joined with a `||` separator into a single match key. Since v2.0, each part is escaped first, so `('A||B','C')` and `('A','B||C')` cannot collide. Ordinary keys encode exactly as before.
 
-**Blank keys are quarantined, not silently dropped.** Rows with null or empty key values are captured in the Data Quality Flags category so analysts see exactly what was excluded and why, a requirement for audit-traceable outputs.
+**Blank keys are quarantined, not silently dropped.** Rows with null or empty key values are captured in the Data Quality Flags category so analysts see exactly what was excluded and why, a requirement for audit-traceable outputs. Since v2.0, a composite key whose parts are *all* blank is also treated as missing. Before 2.0, such keys could match each other. Partially blank composite keys are detected and either flagged or excluded.
 
-**Duplicates use first-occurrence for matching.** All duplicate rows are surfaced in the Source/Comparison Duplicate Keys tabs; only the first occurrence participates in matching, keeping totals predictable.
+**Duplicates use first-occurrence for matching by default.** All duplicate rows are surfaced in the Source/Comparison Duplicate Keys tabs. Under the default `keep_first` policy, only the first occurrence participates in matching. The strict `quarantine` policy (the Operational default) matches no duplicated identifier and lists every affected row for review.
+
+**An interpretation layer, not a second engine.** The Operational profile's `classify_exceptions()` reads a finished `DeltaResult` and applies configurable `ExceptionRule`s. Financial and operational reconciliation share one engine and one set of results. See [docs/OPERATIONAL_RECONCILIATION.md](docs/OPERATIONAL_RECONCILIATION.md#2-architecture).
 
 ---
 
@@ -338,7 +380,7 @@ DeltaAnalysis/
 
 ## CI/CD
 
-A GitHub Actions workflow (`.github/workflows/tests.yml`) runs the full test suite on every push and pull request. The build fails if any test fails. All eight test modules are included in the CI run.
+A GitHub Actions workflow (`.github/workflows/tests.yml`) runs the full test suite on every push and pull request. The build fails if any test fails. All fourteen test modules are included in the CI run, including the Streamlit AppTest smoke tests.
 
 ---
 
@@ -346,7 +388,9 @@ A GitHub Actions workflow (`.github/workflows/tests.yml`) runs the full test sui
 
 - **Memory-bound processing.** Files larger than 500,000 rows may be slow or exhaust session memory. The application warns at 100,000 rows and requires explicit acknowledgment at 500,000 rows.
 - **No authentication.** The Streamlit application has no login gate. The [public demo](https://deltaanalysis.streamlit.app) is intended for synthetic or non-sensitive data only. For confidential financial, personal, or client data, run the app locally or on infrastructure your organization controls, with appropriate access controls. Do not upload such data to the public demo.
-- **No persistent configuration.** Match key selections and comparison field mappings must be re-entered each session.
+- **No persistent configuration.** Match key selections, field mappings, aliases and exception-rule edits must be re-entered each session.
+- **No fuzzy matching (by design).** Records match only on exact normalized identifiers. Identical names on unmatched records are raised for review and never merged.
+- **Not an HR system of record.** The Operational profile reports data discrepancies. It does not determine employment, eligibility, clearance, access or compliance status. More limitations are listed in [docs/OPERATIONAL_RECONCILIATION.md](docs/OPERATIONAL_RECONCILIATION.md#9-known-limitations).
 - **Single-run comparison only.** The tool performs one comparison per session; scheduled or batch comparisons are not currently supported.
 
 ---
@@ -360,6 +404,9 @@ A GitHub Actions workflow (`.github/workflows/tests.yml`) runs the full test sui
 | `Could not parse Excel file` | File is password-protected, corrupted, or unsupported format | Open the file in Excel, save as `.xlsx`, and re-upload |
 | `The uploaded file contains no data rows` | File has a header row only | Confirm the file contains data rows below the header |
 | No field-level differences shown | No comparison fields selected | Select non-key fields in Step 3 to enable field-level change detection |
+| `Conflicting aliases for ...` | One variant maps to two different standard values (possibly only after ignoring case) | Keep one standard value per variant in the alias table |
+| `Comparison rule references ... column not found` | A mapped column is not in the prepared dataset | Re-check the field mapping after changing files or header rows |
+| Fewer matched records in Operational mode | Strict duplicate handling excluded ambiguous identifiers | Review the Identity Reviews tab, or switch to "Keep first occurrence" |
 | Workbook tab name truncated warning | Sheet name exceeds Excel's 31-character limit | This is an openpyxl warning only; the workbook opens and functions correctly |
 
 ---
@@ -368,7 +415,8 @@ A GitHub Actions workflow (`.github/workflows/tests.yml`) runs the full test sui
 
 ### Near-Term
 - [ ] Saved configuration profiles (persist key/comparison column selections across sessions)
-- [ ] Column rename/alias mapping (compare columns with different names without renaming source data)
+- [x] Column mapping between differently named columns (v2.0)
+- [ ] Carry reviewer statuses forward from a prior Action Required register (engine support exists via `review_statuses`; UI pending)
 - [ ] PDF export option for leadership briefings
 
 ### Medium-Term
