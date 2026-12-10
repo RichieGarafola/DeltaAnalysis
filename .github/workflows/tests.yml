@@ -31,6 +31,9 @@ jobs:
       - name: Run tests
         run: pytest tests/ -v --tb=short
 
+      - name: Startup smoke check
+        run: python .github/scripts/startup_smoke.py
+
       - name: Upload test results (on failure)
         if: failure()
         uses: actions/upload-artifact@v4
@@ -38,3 +41,25 @@ jobs:
           name: pytest-results
           path: .pytest_cache/
           retention-days: 7
+
+  startup:
+    # Production entry point in a clean environment: no pip cache, only
+    # requirements.txt, newest allowed dependency versions, and the newer
+    # Python versions Streamlit Community Cloud offers.
+    name: Startup smoke (clean env)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Create clean virtual environment
+        run: |
+          python -m venv /tmp/venv
+          /tmp/venv/bin/pip install --no-cache-dir -r requirements.txt
+      - name: Startup smoke check
+        run: /tmp/venv/bin/python .github/scripts/startup_smoke.py

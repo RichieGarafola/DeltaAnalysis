@@ -2,6 +2,12 @@
 
 All notable changes to DeltaAnalysis. Versions follow [Semantic Versioning](https://semver.org/). Each version has an annotated git tag and a GitHub Release.
 
+## [Unreleased]
+
+### CI
+- **Startup smoke check** for the production entry point, run in clean Python 3.12 and 3.13 environments and in the existing 3.11 test job. It imports each module, executes `app.py`, and launches the server.
+- **Deployment note:** reboot the Streamlit Community Cloud app after each release, so modules from the previous version are not reused. There are no application code changes.
+
 ## [2.1.0] - 2026-12-09
 
 Direct Table Paste Input. This release changes the input layer only. The reconciliation engine, classification and requirements are unchanged.
