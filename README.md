@@ -78,7 +78,7 @@ Typical scenarios:
 | Identity safeguards (v2.0) | Collision-proof composite keys, partially blank key detection, strict duplicate quarantine, row-number traceability; names never drive matching |
 | Action Required register (v2.0) | Configurable rules (fields, trigger, category, priority, explanation, follow-up, profile); total exceptions vs unique records; filters by category, priority, status, department, contract |
 | Operational workbook (v2.0) | 5 extra tabs: Operational Summary, Action Required Register, Field-Level Differences, Identity Reviews, Exception Rules |
-| 385-test suite | Covers normalization, comparison logic, I/O utilities, data preparation, reporting, operational classification, identity safeguards, Streamlit smoke tests, and end-to-end scenarios |
+| 427-test suite | Covers normalization, comparison logic, I/O utilities, data preparation, reporting, operational classification, identity safeguards, Streamlit smoke tests, and end-to-end scenarios |
 
 ---
 
@@ -292,7 +292,7 @@ Expected results:
 pytest tests/ -v
 ```
 
-Expected: **385 tests passing** across fourteen test modules. The 266 v1.x tests are unchanged and still pass.
+Expected: **427 tests passing** across fourteen test modules. The 266 v1.x tests are unchanged and still pass.
 
 With coverage:
 
@@ -333,10 +333,10 @@ DeltaAnalysis/
 │   ├── test_reporting.py           # 40 unit tests - summary and change-frequency tables, Excel export
 │   ├── test_e2e_validation.py      # 36 integration tests - full workbook and scenario coverage
 │   ├── test_text_rules.py          # 30 tests - case, whitespace, aliases, exact mode, field mapping
-│   ├── test_identity_safeguards.py # 18 tests - key collisions, partial/blank keys, quarantine, traceability
-│   ├── test_operational.py         # 33 tests - exception classification and rule configuration
-│   ├── test_operational_e2e.py     # 20 tests - synthetic Active Roster reconciliation and workbook
-│   ├── test_reporting_v2.py        # 10 tests - v2.0 report additions on the standard workbook
+│   ├── test_identity_safeguards.py # 46 tests - key collisions, blank/partial keys, quarantine property tests, sentinel
+│   ├── test_operational.py         # 41 tests - exception classification, rule interactions, determinism
+│   ├── test_operational_e2e.py     # 25 tests - synthetic roster reconciliation, workbook consistency, traceability
+│   ├── test_reporting_v2.py        # 11 tests - v2.0 report additions, formula-injection guard
 │   └── test_app_smoke.py           # 8 Streamlit AppTest smoke tests
 ├── docs/
 │   └── OPERATIONAL_RECONCILIATION.md  # v2.0 architecture, rules, data dictionary, deployment
@@ -357,6 +357,8 @@ DeltaAnalysis/
 **`DeltaResult` dataclass** is the central output container. `run_delta()` accepts two DataFrames and produces a fully populated `DeltaResult` in a single call (no intermediate state, no side effects). Every downstream consumer (the UI, the Excel exporter, the test suite) works exclusively from this object.
 
 **All data is read as strings.** This prevents silent type coercion, a common source of false mismatches when Excel stores numeric IDs (e.g., `1001` read as `1001.0`). Numeric and date parsing is performed explicitly only when the user selects a typed comparison field.
+
+**Upgrading from v1.x:** single-column keys give identical results. Multi-column keys that were entirely blank, or whose values contain `|`, can produce different (corrected) results. See [Upgrade notes](docs/OPERATIONAL_RECONCILIATION.md#10-upgrade-notes-impact-on-historical-results).
 
 **Composite key support.** Multiple match key columns are joined with a `||` separator into a single match key. Since v2.0, each part is escaped first, so `('A||B','C')` and `('A','B||C')` cannot collide. Ordinary keys encode exactly as before.
 
@@ -403,7 +405,7 @@ A GitHub Actions workflow (`.github/workflows/tests.yml`) runs the full test sui
 | `Key column counts must match` | Different number of key columns selected for each dataset | Select the same number of match key columns in both datasets |
 | `Could not parse Excel file` | File is password-protected, corrupted, or unsupported format | Open the file in Excel, save as `.xlsx`, and re-upload |
 | `The uploaded file contains no data rows` | File has a header row only | Confirm the file contains data rows below the header |
-| No field-level differences shown | No comparison fields selected | Select non-key fields in Step 3 to enable field-level change detection |
+| No field-level differences shown | No comparison fields selected | Select non-key fields in Step 5 (or map them in the Operational table) to enable field-level change detection |
 | `Conflicting aliases for ...` | One variant maps to two different standard values (possibly only after ignoring case) | Keep one standard value per variant in the alias table |
 | `Comparison rule references ... column not found` | A mapped column is not in the prepared dataset | Re-check the field mapping after changing files or header rows |
 | Fewer matched records in Operational mode | Strict duplicate handling excluded ambiguous identifiers | Review the Identity Reviews tab, or switch to "Keep first occurrence" |

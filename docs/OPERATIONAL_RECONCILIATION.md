@@ -13,6 +13,7 @@ Contents:
 7. [Operational Excel workbook](#7-operational-excel-workbook)
 8. [Security, privacy and deployment](#8-security-privacy-and-deployment)
 9. [Known limitations](#9-known-limitations)
+10. [Upgrade notes: impact on historical results](#10-upgrade-notes-impact-on-historical-results)
 
 ---
 
@@ -101,6 +102,7 @@ These are unchanged from v1.x. Numeric comparison strips currency symbols, comma
 6. **Nothing is silently discarded.** Every input row ends up in exactly one of: Matched, Source/Comparison Only, Missing Identifier, Quarantined, or (under `keep_first`) a non-first duplicate. The test suite asserts this accounting.
 7. **Row traceability.** `DeltaResult.row_numbers` gives the 1-based position of each output row in the prepared dataset (1 = first data row under the header). These positions appear in the Action Required Register and Identity Reviews.
 8. **No fuzzy matching.** When an unmatched Source record and an unmatched Comparison record have identical names, the *Possible Identifier Discrepancy* review is raised. The records are not merged.
+9. **Null tokens in identifiers.** In normalized key handling, `""`, `nan`, `none`, `null`, `na`, `n/a`, `<na>` and the literal internal sentinel `__BLANK__` (all case-insensitive) mean "no value". A key consisting only of such tokens is a Missing Identifier. It is reported, never matched, and never dropped. A literal `__BLANK__` therefore behaves exactly like `NULL`. The engine never pairs it with a real identifier. Escaping makes a real value such as `BLANK` or `X|__BLANK__` distinct from a blank part. A different internal representation would not prevent any false match, and it would change the public `normalize_key_value` contract, so the sentinel is kept. If a real identifier could legitimately be `NA` or `None`, review the Missing Identifier rows.
 
 ---
 
@@ -149,7 +151,20 @@ A record can carry several exceptions (for example a status *and* a contract mis
 
 ### Review status
 
-Every exception starts as `Unreviewed`. An `Exception Key` (`rule_id::record::source field::comparison field`) is deterministic, so a reviewed status can be carried into a later run via `review_statuses={key: status}`.
+Every exception starts as `Unreviewed`. An `Exception Key` (`rule_id::record::dataset::source field::comparison field`) is deterministic and unique within a register. In the rare case of identical keys, such as two rows with the same partially blank identifier, a stable `::2`, `::3` suffix is added. A reviewed status can be carried into a later run via `review_statuses={key: status}`.
+
+### Determinism and rule interactions
+
+- The same inputs and configuration always produce the same register, including order, Exception IDs and Exception Keys. Rows are sorted by priority, category, record, dataset and fields with a stable sort.
+- Rule IDs must be unique; duplicates are rejected.
+- `field_mismatch` rules on the same field with conditions `both_present` and `one_side_blank` are mutually exclusive, so a status difference is either *conflicting* or *missing*, never both.
+- The catch-all (*Other Field Difference*) covers only fields that no `field_mismatch` rule in the profile names, **including disabled rules**. Disabling every rule for a field suppresses that field's exceptions; it does not re-route them.
+- One cause is reported once:
+  - A duplicated identifier is one *Duplicate Employee Identifier* per dataset and key.
+  - Under strict handling, *Excluded From Matching (Ambiguous Identifier)* is raised only for the counterpart rows in the *other* dataset. Those rows are not duplicated themselves but could not be compared.
+  - A partially blank key is reported only as *Incomplete Composite Identifier*. The explanation states whether the record was matched or excluded.
+  - *Possible Identifier Discrepancy* is one exception per unmatched record and lists every same-name counterpart.
+- **Intentional overlap.** A field that is both *required* and compared can raise a mismatch exception (for example *Missing Employment Status*) **and** *Missing Required Field* for the same blank value. The two answer different questions: the datasets disagree, and required data is incomplete. Leave the field unrequired, or disable one rule, to see only one of them.
 
 ---
 
@@ -173,8 +188,8 @@ Default Operational rules. The categories, priorities and wording can all be edi
 | OP-OTHER-DIFF | Other Field Difference | `field_mismatch`, catch-all | Low | A compared field without a role differs. | Confirm which value is current. |
 | OP-REQUIRED | Missing Required Field | `required_field_blank` | Medium | Required operational data is blank. | Complete the missing information. |
 | OP-DUP-ID | Duplicate Employee Identifier | `duplicate_key` | High | Several rows share the identifier. | Resolve the duplicate records. |
-| OP-AMBIGUOUS | Excluded From Matching (Ambiguous Identifier) | `ambiguous_identity` | High | Strict handling excluded the identifier from matching. | Resolve the duplicate, then re-run. |
-| OP-MISSING-ID | Missing Employee Identifier | `missing_key` | High | No identifier; the row could not be reconciled. | Add the identifier and re-run. |
+| OP-AMBIGUOUS | Excluded From Matching (Ambiguous Identifier) | `ambiguous_identity` (counterpart rows only) | High | Strict handling excluded this record from matching because its identifier is duplicated in the other dataset. | Resolve the duplicate, then re-run. |
+| OP-MISSING-ID | Missing Employee Identifier | `missing_key` (every key part blank) | High | No identifier; the row could not be reconciled. | Add the identifier and re-run. |
 | OP-PARTIAL-ID | Incomplete Composite Identifier | `partial_key` | Medium | Part of the composite identifier is blank. | Complete the identifier. |
 | OP-DATA-PARSE | Unparseable Value | `parse_issue` | Low | Value could not be parsed as the configured type. | Correct the value or the rule. |
 | OP-NAME-UNMATCHED | Possible Identifier Discrepancy | `unmatched_name_overlap` | Medium | Identical names on unmatched records with different identifiers. The records were **not** matched. | Review both manually; correct the identifier at source; do not merge on name alone. |
@@ -182,6 +197,8 @@ Default Operational rules. The categories, priorities and wording can all be edi
 A neutral **General** rule set (`default_general_rules()`) is available through the API for callers that want a register without workforce wording.
 
 ### Register columns
+
+Values in `Source Value` / `Comparison Value` are the **original uploaded values**; for example, `N/A` is shown as `N/A`, not blank. Required-field exceptions show `(blank)`, or the original token with "(treated as blank)". `Record Identifier` is the normalized identifier (trimmed, float artifacts removed). `Source Row` / `Comparison Row` locate the exact prepared rows.
 
 `Exception ID`, `Record Identifier`, `Entity Name`, optional context columns (`Status`, `Department`, `Contract` when those roles are mapped), `Exception Category`, `Priority`, `Dataset`, `Source Field`, `Source Value`, `Comparison Field`, `Comparison Value`, `Why Action Is Required`, `Recommended Follow-Up`, `Review Status`, `Reviewer Notes`, `Rule ID`, `Source Row`, `Comparison Row`, `Exception Key`.
 
@@ -195,7 +212,7 @@ When the Operational profile is used, the export adds five sheets to the eleven 
 |---|---|
 | Operational Summary | Notice, profile, record counts, total exceptions vs unique affected records, counts by priority and category. Every number is computed from the results. |
 | Action Required Register | One row per exception (columns above); Review Status = Unreviewed |
-| Field-Level Differences | One row per differing field: original and compared values on both sides |
+| Field-Level Differences | One row per differing field: original and compared values on both sides, plus Source Row and Comparison Row |
 | Identity Reviews | Duplicate, missing, partial and quarantined identifiers, with row numbers and handling |
 | Exception Rules | The exact rule configuration applied |
 
@@ -215,6 +232,7 @@ DeltaAnalysis is a **reconciliation aid, not a secured HR information system**.
 
 Application behaviour:
 
+- **Formula-injection guard:** every workbook cell is written as data. An uploaded value starting with `=` is stored as text and never becomes a live Excel formula. (This also protects the standard 11-tab workbook.) CSV downloads contain the values exactly as uploaded. Open CSVs from untrusted sources with care, or use the Excel export.
 - Uploaded files are held in memory for the session (`st.session_state`) and are not written to disk or a database by the application.
 - The application does not log record-level values. Exports are generated in memory and downloaded by the user, who is responsible for storing them appropriately.
 - The register describes data discrepancies only. It does not determine termination, eligibility, clearance, access authorization, or any other personnel or compliance status. Every item needs human review against the authoritative system of record.
@@ -226,7 +244,24 @@ Application behaviour:
 - **Exact identity only.** There is no fuzzy or probabilistic record matching, by design. Identical-name review is exact, after case and whitespace normalization.
 - **Aliases are per run.** Alias lists and mappings are entered each session; saved configurations are not yet supported.
 - **Rule editing scope.** In the UI you can edit category, priority, wording and enablement. Fields and triggers come from the field roles. Fully custom rules (for example a `field_mismatch` rule with a chosen condition) are available through the Python API.
-- **Literal sentinel.** A key value spelled exactly `__BLANK__` is treated as a blank identifier.
+- **Null tokens.** Identifier values `NA`, `N/A`, `None`, `null` and the literal `__BLANK__` are treated as missing identifiers (see §4.9). This behaviour predates v2.0.
 - **Display identifiers** join key parts with ` | `. Counting and matching use the collision-proof internal key, not the display string.
 - **Performance.** Field comparison runs row by row. With 50,000 matched rows and one compared field, a run takes about 10 seconds on a typical laptop, the same as v1.x. The large-file warnings still apply.
 - **Row numbers** refer to the prepared dataset (after header and row preparation), not to raw spreadsheet line numbers.
+
+---
+
+## 10. Upgrade notes: impact on historical results
+
+v2.0 fixes two pre-existing key-integrity defects. Results for **single-column match keys** are unaffected, and so are composite keys whose values contain no `|` or `\` and are never entirely blank. The 266 v1.x tests and a 44-table comparison of the bundled financial samples against v1.2.1 are identical. Re-running an older comparison can differ in these cases only:
+
+| Situation in historical data | v1.x result | v2.0 result | What to check |
+|---|---|---|---|
+| Composite key values containing `\|` (e.g. `A\|\|B` + `C` vs `A` + `B\|\|C`) | Different records could collide and be **matched** | Never matched; each is Source Only / Comparison Only | Prior "matched" or "changed" results for such keys may have paired the wrong records |
+| Composite key where **every** part is blank | Blank-keyed rows matched each other, or were reported as one-sided | Missing Identifier (Data Quality Flags); excluded from matching | Matched and Changed counts may decrease; Missing Key counts increase |
+| Composite key where **some** parts are blank | Matched silently | Still matched by default (General), but flagged in Data Quality Flags and the summary; excluded under the strict policy (Operational default) | New Data Quality Flag rows |
+| Comparison rule naming a column that does not exist (API use only) | Compared against `""`, producing false differences | Rejected with an error | Fix the rule |
+| Uploaded value beginning with `=` | Written as a live Excel formula | Written as text | Values now display literally |
+| Order of rows inside a duplicate-key group | Sort order not guaranteed | Stable (original file order) | Ordering only |
+
+If a past report relied on multi-column keys, re-run it with v2.0 and compare the Matched and Missing Identifier counts.
