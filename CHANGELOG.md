@@ -2,6 +2,28 @@
 
 All notable changes to DeltaAnalysis. Versions follow [Semantic Versioning](https://semver.org/). Each version has an annotated git tag and a GitHub Release.
 
+## [2.1.0] - 2026-12-09
+
+Direct Table Paste Input. This release changes the input layer only. The reconciliation engine, classification and requirements are unchanged.
+
+### Added
+- **Paste table input:** each dataset panel offers *Upload CSV / Excel* (the default) or *Paste table*. All four upload/paste combinations work.
+- **Formats:** tab-separated, the default (what Excel and Google Sheets copy), or CSV, chosen explicitly.
+- **Exact source strings:** leading zeros, dates as written, spaces and empty cells are preserved. Quoted cells may contain tabs, commas, doubled quotes and line breaks.
+- **Strict validation:** rows with a different number of cells, unclosed quotes and format mismatches are rejected with line-specific messages. Columns are never shifted.
+- **Limits:** 50,000 rows, 500 columns, 5,000,000 characters.
+- **Preview:** row and column counts, headers and sample records.
+- **Coverage declaration:** each paste is a *Partial selection* (the default) or a *Complete dataset*. Partial data is disclosed on the dashboard, in the Source Only and Comparison Only tabs, and in the Executive Summary, Analysis Metadata and Operational Summary. Analysis Metadata also records the input method and pasted format.
+- **Example:** fictional data in `sample_data/paste_example/`, with expected results.
+
+### Security
+- **No persistence:** pasted text stays in session memory only. It is not written to disk, cached or logged. A Clear button removes it.
+- **CSV formula-injection review:** CSV downloads remain verbatim. Neutralizing them would alter legitimate values such as negative amounts. Use the protected Excel workbook for spreadsheet use. Rationale and a possible opt-in option are documented in [Security, privacy and deployment](docs/OPERATIONAL_RECONCILIATION.md#8-security-privacy-and-deployment).
+
+### Verification
+- **Tests:** 490 automated tests pass, 63 of them new.
+- **Equivalence:** uploaded and pasted inputs give identical raw tables, financial results and workbooks, and an identical Operational Active Roster register, for all four combinations.
+
 ## [2.0.0] - 2026-12-09
 
 Financial & Operational Data Reconciliation. Covers everything merged after v1.2.1.
@@ -42,5 +64,6 @@ Financial & Operational Data Reconciliation. Covers everything merged after v1.2
 
 Bidirectional reconciliation of two CSV or Excel datasets: a data preparation step, text, numeric and date comparison, an interactive dashboard and an 11-tab Excel workbook. See the [v1.2.1 release](https://github.com/RichieGarafola/DeltaAnalysis/releases/tag/v1.2.1).
 
+[2.1.0]: https://github.com/RichieGarafola/DeltaAnalysis/releases/tag/v2.1.0
 [2.0.0]: https://github.com/RichieGarafola/DeltaAnalysis/releases/tag/v2.0.0
 [1.2.1]: https://github.com/RichieGarafola/DeltaAnalysis/releases/tag/v1.2.1

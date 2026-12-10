@@ -81,6 +81,34 @@ _ROW_FILL_COLORS = {
 
 
 # ---------------------------------------------------------------------------
+# Public: data coverage (pasted subsets)
+# ---------------------------------------------------------------------------
+
+PARTIAL_COVERAGE = "Partial selection (subset of records)"
+
+
+def coverage_note(source_meta: Optional[dict], comparison_meta: Optional[dict]) -> Optional[str]:
+    """
+    Plain-English caveat when either dataset was declared a partial selection.
+
+    Returns None when neither dataset is partial (e.g. both uploaded files),
+    so outputs for uploaded files are unchanged.
+    """
+    partial = [label for label, meta in (("Source", source_meta), ("Comparison", comparison_meta))
+               if meta and meta.get("data_coverage") == PARTIAL_COVERAGE]
+    if not partial:
+        return None
+    which = " and ".join(partial)
+    return (
+        f"The {which} dataset{'s were' if len(partial) > 1 else ' was'} supplied as a partial "
+        f"selection of records (pasted subset). Results describe only the records supplied: "
+        f"a record reported as Source Only or Comparison Only may exist in the full "
+        f"{'datasets' if len(partial) > 1 else partial[0] + ' dataset'}, and counts and "
+        f"percentages do not describe the complete underlying system."
+    )
+
+
+# ---------------------------------------------------------------------------
 # Public: summary DataFrame
 # ---------------------------------------------------------------------------
 
@@ -225,6 +253,9 @@ def export_to_excel(
     run_timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
 
     narrative    = _build_narrative(result, file_a_name, file_b_name, run_timestamp)
+    note = coverage_note(source_prep_metadata, comparison_prep_metadata)
+    if note:
+        narrative.insert(1, ("Data Coverage", note))
     delta_counts = _build_delta_counts_df(result)
 
     dq_df = build_data_quality_df(result, file_a_name, file_b_name)
@@ -239,7 +270,7 @@ def export_to_excel(
     with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
         _write_narrative(narrative, writer)
         if operational is not None:
-            _build_operational_summary_df(result, operational, file_a_name, file_b_name).to_excel(
+            _build_operational_summary_df(result, operational, file_a_name, file_b_name, note).to_excel(
                 writer, sheet_name="Operational Summary", index=False)
             _write_sheet(operational.register_for_display(), writer, "Action Required Register")
         metadata_df.to_excel(writer,            sheet_name="Analysis Metadata",     index=False)
@@ -473,7 +504,14 @@ def _build_metadata_df(
     def _prep_rows(meta: dict, prefix: str) -> list:
         h = meta.get("header_row_selected", 0)
         end = meta.get("end_row_selected")
-        return [
+        input_rows = []
+        if "input_method" in meta:
+            input_rows.append((f"{prefix} Input Method", str(meta["input_method"])))
+        if "paste_format" in meta:
+            input_rows.append((f"{prefix} Pasted Format", str(meta["paste_format"])))
+        if "data_coverage" in meta:
+            input_rows.append((f"{prefix} Data Coverage", str(meta["data_coverage"])))
+        return input_rows + [
             (f"{prefix} Header Row Selected",          str(h + 1)),
             (f"{prefix} Rows Dropped Above Header",    str(meta.get("rows_dropped_above_header", 0))),
             (f"{prefix} Blank Rows Dropped",           str(meta.get("rows_dropped_blank", 0))),
@@ -597,10 +635,11 @@ def build_identity_reviews_df(result: DeltaResult) -> pd.DataFrame:
 
 
 def _build_operational_summary_df(result: DeltaResult, operational, file_a_name: str,
-                                  file_b_name: str) -> pd.DataFrame:
+                                  file_b_name: str, coverage: Optional[str] = None) -> pd.DataFrame:
     """Operational Executive Summary: every figure derives from the results."""
     rows = [
         ("Notice", "", OPERATIONAL_DISCLAIMER),
+        *([("Data Coverage", "Partial selection", coverage)] if coverage else []),
         ("Analysis Profile", operational.profile.title(), ""),
         ("Source Dataset", file_a_name, f"{result.total_a:,} records"),
         ("Comparison Dataset", file_b_name, f"{result.total_b:,} records"),

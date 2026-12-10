@@ -127,3 +127,72 @@ def test_filtering_by_priority(pipeline):
     pipeline.multiselect(key="ar_filter_Priority").set_value(["High"]).run()
     assert not pipeline.exception
     assert any("Showing" in m.value and "unique record" in m.value for m in pipeline.markdown)
+
+
+# ---------------------------------------------------------------------------
+# Direct table paste through the real app widgets
+# ---------------------------------------------------------------------------
+
+def _tsv(name):
+    import csv
+    import io
+    with open(ROOT / "sample_data" / name, newline="", encoding="utf-8") as fh:
+        rows = list(csv.reader(fh))
+    buf = io.StringIO()
+    csv.writer(buf, dialect="excel-tab", lineterminator="\r\n").writerows(rows)
+    return buf.getvalue()
+
+
+def _pick(at, label, values):
+    ms = [m for m in at.multiselect if m.label == label]
+    assert ms, f"multiselect {label!r} not found"
+    ms[0].set_value(values)
+
+
+@pytest.fixture(scope="module")
+def pasted_run():
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    at.radio(key="input_mode_a").set_value("Paste table").run()
+    at.radio(key="input_mode_b").set_value("Paste table").run()
+    at.text_area(key="paste_text_a").input(_tsv("sample_a.csv")).run()
+    at.text_area(key="paste_text_b").input(_tsv("sample_b.csv")).run()
+    _pick(at, "Match key column(s): Source Dataset", ["InvoiceID"])
+    _pick(at, "Match key column(s): Comparison Dataset", ["InvoiceID"])
+    at.run()
+    [b for b in at.button if b.label == "Run Delta Analysis"][0].click().run()
+    return at
+
+
+def test_paste_both_datasets_end_to_end(pasted_run):
+    at = pasted_run
+    assert not at.exception
+    r = at.session_state["result"]
+    # Same figures the README documents for the uploaded invoice sample.
+    assert (r.total_a, r.total_b, len(r.only_in_a), len(r.only_in_b), len(r.matched)) == (11, 10, 2, 3, 7)
+    assert at.session_state["file_a_name"] == "Pasted table (Source)"
+    meta = at.session_state["source_prep_metadata"]
+    assert meta["input_method"] == "Pasted table"
+    assert meta["data_coverage"] == "Partial selection (subset of records)"
+
+
+def test_partial_paste_is_disclosed_on_dashboard(pasted_run):
+    assert any("Partial data" in w.value for w in pasted_run.warning)
+
+
+def test_paste_preview_and_counts_shown(pasted_run):
+    assert any("data row(s) and 7 column(s) detected" in s.value for s in pasted_run.success)
+
+
+def test_malformed_paste_shows_error_and_blocks_preparation():
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    at.radio(key="input_mode_a").set_value("Paste table").run()
+    at.text_area(key="paste_text_a").input("A\tB\n1\t2\t3\n").run()
+    assert not at.exception
+    assert any("different numbers of cells" in e.value for e in at.error)
+
+
+def test_upload_mode_is_default_and_unchanged():
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    assert at.radio(key="input_mode_a").value == "Upload CSV / Excel"
+    assert at.radio(key="input_mode_b").value == "Upload CSV / Excel"
+    assert not at.text_area

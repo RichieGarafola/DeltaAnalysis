@@ -12,6 +12,8 @@ A Python + Streamlit application built for analysts who need to compare two vers
 
 **New in 2.0: Financial & Operational Data Reconciliation.** An optional **Operational Data** profile reconciles categorical and text-heavy datasets such as an Active Roster vs. an HR system, a roster vs. a contract assignment report, or weekly workforce snapshots. It adds explicit field mapping between differently named columns, configurable text rules (case, whitespace, aliases such as `FT` = `Full Time`), strict identity safeguards, and a configurable **Action Required** register with its own Excel sheets. The General profile and its 11-tab workbook are unchanged. See [docs/OPERATIONAL_RECONCILIATION.md](docs/OPERATIONAL_RECONCILIATION.md) and the [CHANGELOG](CHANGELOG.md).
 
+**New in 2.1: Direct table paste.** Paste a table copied from Excel or Google Sheets (or CSV text) into either dataset panel instead of uploading a file. Pasted and uploaded data run through the same pipeline and produce the same results. See [Paste a Table Instead of Uploading](#paste-a-table-instead-of-uploading).
+
 > **Operational data and privacy.** DeltaAnalysis is a reconciliation aid, not a secured HR information system. **Never upload real employee, HR, personnel-access or other sensitive records to the public demo.** Process authorized operational data with a local installation. A secured organizational deployment would need authentication, access controls, retention controls and a security assessment; see [Security, privacy and deployment](docs/OPERATIONAL_RECONCILIATION.md#8-security-privacy-and-deployment).
 
 ---
@@ -78,7 +80,8 @@ Typical scenarios:
 | Identity safeguards (v2.0) | Collision-proof composite keys, partially blank key detection, strict duplicate quarantine, row-number traceability; names never drive matching |
 | Action Required register (v2.0) | Configurable rules (fields, trigger, category, priority, explanation, follow-up, profile); total exceptions vs unique records; filters by category, priority, status, department, contract |
 | Operational workbook (v2.0) | 5 extra tabs: Operational Summary, Action Required Register, Field-Level Differences, Identity Reviews, Exception Rules |
-| 427-test suite | Covers normalization, comparison logic, I/O utilities, data preparation, reporting, operational classification, identity safeguards, Streamlit smoke tests, and end-to-end scenarios |
+| Paste table input | Paste tables copied from Excel or Google Sheets (tab-separated) or CSV text, for either or both datasets; strict parsing; partial-coverage disclosure |
+| 490-test suite | Covers normalization, comparison logic, I/O utilities, data preparation, reporting, operational classification, identity safeguards, Streamlit smoke tests, and end-to-end scenarios |
 
 ---
 
@@ -123,13 +126,35 @@ Opens at `http://localhost:8501`. No configuration file required.
 
 **Workflow:**
 
-1. Upload the **Source Dataset** and **Comparison Dataset** (CSV or Excel)
-2. Select the worksheet (if the file contains multiple sheets)
+1. Provide the **Source Dataset** and **Comparison Dataset**. For each one, either **upload** a CSV or Excel file or **paste a table** copied from Excel, Google Sheets or another tabular source (see [Paste a Table Instead of Uploading](#paste-a-table-instead-of-uploading)). You can mix the two methods.
+2. Select the worksheet (if an uploaded file contains multiple sheets)
 3. Prepare headers and rows (select the header row, trim title/footer rows, drop blank rows)
 4. Select the **match key column(s)** from each dataset (these uniquely identify each record, e.g., Invoice ID, Account Number)
 5. Select **comparison fields** to diff across matched records (e.g., amount, status, date)
 6. Click **Run Delta Analysis**
 7. Review results in the interactive dashboard; download per-category CSVs or the full Excel report
+
+### Paste a Table Instead of Uploading
+
+For each dataset, choose **Paste table** instead of **Upload CSV / Excel**:
+
+1. In Excel or Google Sheets, select the cells **including the header row** and copy them (Ctrl+C / Cmd+C).
+2. Paste into the dataset's text box. Keep the format **Tab-separated** (this is what spreadsheets put on the clipboard). Choose **CSV** only for comma-separated text, such as the contents of a `.csv` file.
+3. Choose what the paste contains: **Partial selection** (the default) or **Complete dataset**.
+4. Check the preview (row and column counts, headers, sample records). Then continue with Step 3 exactly as for an uploaded file.
+
+All four combinations work: upload/upload, upload/paste, paste/upload, and paste/paste. A pasted table is parsed into the same raw table an uploaded file produces, so header preparation, matching, identity safeguards, Operational classification, and every export behave identically. The tests confirm that equivalent records give identical results and workbooks whichever way they are supplied.
+
+| Behaviour | Detail |
+|---|---|
+| Values kept as source strings | Leading zeros (`000101`), dates as written (`1/6/2025`), spaces and empty cells are preserved; nothing is converted |
+| Robust parsing | Quoted cells may contain tabs, commas, doubled quotes and line breaks, exactly as Excel and Google Sheets copy them |
+| Rejected, never guessed | Rows with a different number of cells, an unclosed quote, or text that looks like the other format stop with a message naming the line. Columns are never shifted. |
+| Limits | 50,000 rows, 500 columns, 5,000,000 characters per paste; save and upload larger data |
+| Coverage disclosure | A **partial** paste is flagged on the dashboard, in the Executive Summary (*Data Coverage*), in Analysis Metadata, and in the Operational Summary. Records missing from a partial paste show up as one-sided results, which does **not** mean they are missing from the underlying system. |
+| Privacy | Pasted text stays in the browser session's memory; it is not written to disk, cached or logged. Use **Clear pasted table** to remove it. The public demo rules still apply: paste only synthetic or non-sensitive data there. |
+
+Try it with the fictional files in [`sample_data/paste_example/`](sample_data/paste_example/).
 
 ---
 
@@ -292,7 +317,7 @@ Expected results:
 pytest tests/ -v
 ```
 
-Expected: **427 tests passing** across fourteen test modules. The 266 v1.x tests are unchanged and still pass.
+Expected: **490 tests passing** across fifteen test modules. The 266 v1.x tests are unchanged and still pass.
 
 With coverage:
 
@@ -321,6 +346,8 @@ DeltaAnalysis/
 │   ├── delta_engine.py             # Core comparison engine → DeltaResult dataclass
 │   ├── operational.py              # v2.0 exception rules and Action Required classification
 │   ├── ui_operational.py           # v2.0 Streamlit controls for the Operational profile
+│   ├── paste_input.py              # Pasted-table parser (TSV / CSV) -> same raw table as uploads
+│   ├── ui_input.py                 # Upload / Paste selector for each dataset
 │   └── reporting.py                # 11-tab Excel export (+5 operational tabs) with Executive Summary
 ├── tests/
 │   ├── __init__.py
@@ -337,7 +364,8 @@ DeltaAnalysis/
 │   ├── test_operational.py         # 41 tests - exception classification, rule interactions, determinism
 │   ├── test_operational_e2e.py     # 25 tests - synthetic roster reconciliation, workbook consistency, traceability
 │   ├── test_reporting_v2.py        # 11 tests - v2.0 report additions, formula-injection guard
-│   └── test_app_smoke.py           # 8 Streamlit AppTest smoke tests
+│   ├── test_paste_input.py         # 58 tests - paste parsing, rejections, upload/paste equivalence, privacy
+│   └── test_app_smoke.py           # 13 Streamlit AppTest tests, including paste end-to-end
 ├── docs/
 │   └── OPERATIONAL_RECONCILIATION.md  # v2.0 architecture, rules, data dictionary, deployment
 └── sample_data/
@@ -347,7 +375,8 @@ DeltaAnalysis/
     ├── sample_b.csv                # Invoice register dataset (10-row comparison)
     ├── active_roster.csv           # Operational demo - fictional Active Roster (Source)
     ├── hr_system_extract.csv       # Operational demo - fictional HR System Extract (Comparison)
-    └── OPERATIONAL_SAMPLE.md       # Operational demo guide and expected results
+    ├── OPERATIONAL_SAMPLE.md       # Operational demo guide and expected results
+    └── paste_example/              # Fictional tab-separated tables for the paste workflow
 ```
 
 ---
@@ -382,7 +411,7 @@ DeltaAnalysis/
 
 ## CI/CD
 
-A GitHub Actions workflow (`.github/workflows/tests.yml`) runs the full test suite on every push and pull request. The build fails if any test fails. All fourteen test modules are included in the CI run, including the Streamlit AppTest smoke tests.
+A GitHub Actions workflow (`.github/workflows/tests.yml`) runs the full test suite on every push and pull request. The build fails if any test fails. All fifteen test modules are included in the CI run, including the Streamlit AppTest smoke tests.
 
 ---
 
@@ -393,6 +422,7 @@ A GitHub Actions workflow (`.github/workflows/tests.yml`) runs the full test sui
 - **No persistent configuration.** Match key selections, field mappings, aliases and exception-rule edits must be re-entered each session.
 - **No fuzzy matching (by design).** Records match only on exact normalized identifiers. Identical names on unmatched records are raised for review and never merged.
 - **Not an HR system of record.** The Operational profile reports data discrepancies. It does not determine employment, eligibility, clearance, access or compliance status. More limitations are listed in [docs/OPERATIONAL_RECONCILIATION.md](docs/OPERATIONAL_RECONCILIATION.md#9-known-limitations).
+- **CSV downloads are verbatim.** Per-category CSV files keep source values exactly, so a value beginning with `=` is not neutralized. Use the Excel workbook, which is protected against formula injection, for anything opened in a spreadsheet program. See [Security, privacy and deployment](docs/OPERATIONAL_RECONCILIATION.md#8-security-privacy-and-deployment).
 - **Single-run comparison only.** The tool performs one comparison per session; scheduled or batch comparisons are not currently supported.
 
 ---

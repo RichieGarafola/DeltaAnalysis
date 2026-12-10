@@ -37,6 +37,7 @@ from src.reporting import (
     build_data_quality_df,
     build_identity_reviews_df,
     build_summary_df,
+    coverage_note,
     export_to_excel,
 )
 from src.ui_operational import (
@@ -54,6 +55,7 @@ from src.ui_operational import (
     render_profile_notice,
     text_rule_controls,
 )
+from src.ui_input import dataset_input
 
 # ---------------------------------------------------------------------------
 # Page configuration
@@ -280,27 +282,28 @@ st.divider()
 # Step 1: File Upload
 # ---------------------------------------------------------------------------
 
-st.markdown('<div class="section-title">Step 1: Upload Datasets</div>', unsafe_allow_html=True)
+st.markdown('<div class="section-title">Step 1: Upload or Paste Datasets</div>', unsafe_allow_html=True)
 
 col_a, col_b = st.columns(2)
 
 with col_a:
-    st.markdown("**Source Dataset:** Prior period, source of record, or authoritative extract")
-    file_a = st.file_uploader(
-        "Upload Source Dataset",
-        type=["csv", "xlsx", "xls"],
-        key="upload_a",
-        label_visibility="collapsed",
+    inp_a = dataset_input(
+        "Source Dataset", "Source",
+        "**Source Dataset:** Prior period, source of record, or authoritative extract",
+        key="a",
     )
 
 with col_b:
-    st.markdown("**Comparison Dataset:** Current period, received file, or updated extract")
-    file_b = st.file_uploader(
-        "Upload Comparison Dataset",
-        type=["csv", "xlsx", "xls"],
-        key="upload_b",
-        label_visibility="collapsed",
+    inp_b = dataset_input(
+        "Comparison Dataset", "Comparison",
+        "**Comparison Dataset:** Current period, received file, or updated extract",
+        key="b",
     )
+
+# Uploaded files keep the v1 path (sheet selection, size checks); pasted
+# tables arrive already parsed into the same raw, all-string form.
+file_a = inp_a.uploaded_file
+file_b = inp_b.uploaded_file
 
 st.markdown("**Analysis profile**")
 profile: str = st.radio(
@@ -395,6 +398,11 @@ if file_b:
     except ValueError as exc:
         col_b.error(f"Comparison Dataset error: {exc}")
 
+if inp_a.raw is not None:
+    raw_a = inp_a.raw
+if inp_b.raw is not None:
+    raw_b = inp_b.raw
+
 # ---------------------------------------------------------------------------
 # Step 2: Prepare Data
 # ---------------------------------------------------------------------------
@@ -424,6 +432,12 @@ if raw_a is not None and raw_b is not None:
 
     with prep_col_b:
         df_b, comparison_prep_metadata = _prep_controls(raw_b, "Comparison Dataset", "prep_b")
+
+    # Record how each dataset was supplied and what it covers (reports this).
+    if source_prep_metadata is not None:
+        source_prep_metadata = {**source_prep_metadata, **inp_a.input_metadata()}
+    if comparison_prep_metadata is not None:
+        comparison_prep_metadata = {**comparison_prep_metadata, **inp_b.input_metadata()}
 
 # ---------------------------------------------------------------------------
 # Step 3: Key column configuration
@@ -689,8 +703,8 @@ if df_a is not None and df_b is not None:
                     )
                 st.session_state["operational"]              = operational
                 st.session_state["result"]                   = result
-                st.session_state["file_a_name"]              = file_a.name
-                st.session_state["file_b_name"]              = file_b.name
+                st.session_state["file_a_name"]              = inp_a.display_name
+                st.session_state["file_b_name"]              = inp_b.display_name
                 st.session_state["source_prep_metadata"]     = source_prep_metadata
                 st.session_state["comparison_prep_metadata"] = comparison_prep_metadata
                 st.success("Analysis complete. Review the results below.")
@@ -708,6 +722,10 @@ if "result" in st.session_state:
     file_a_name: str    = st.session_state.get("file_a_name", "Source Dataset")
     file_b_name: str    = st.session_state.get("file_b_name", "Comparison Dataset")
     operational         = st.session_state.get("operational")
+    partial_note        = coverage_note(
+        st.session_state.get("source_prep_metadata"),
+        st.session_state.get("comparison_prep_metadata"),
+    )
 
     n_only_a  = len(result.only_in_a)
     n_only_b  = len(result.only_in_b)
@@ -727,6 +745,8 @@ if "result" in st.session_state:
         '<div class="section-title">Results Dashboard</div>',
         unsafe_allow_html=True,
     )
+    if partial_note:
+        st.warning(f"**Partial data.** {partial_note}")
 
     k1, k2, k3, k4, k5 = st.columns(5)
     k1.metric(
@@ -947,6 +967,8 @@ if "result" in st.session_state:
             "These may represent withdrawn entries, pending submissions, or records not yet "
             "reflected in the comparison dataset."
         )
+        if partial_note:
+            st.caption(partial_note)
         if not result.only_in_a.empty:
             _show_df(result.only_in_a, key="only_a")
         else:
@@ -961,6 +983,8 @@ if "result" in st.session_state:
             "These may represent new submissions, late arrivals, or records not yet "
             "posted to the source dataset."
         )
+        if partial_note:
+            st.caption(partial_note)
         if not result.only_in_b.empty:
             _show_df(result.only_in_b, key="only_b")
         else:
@@ -1127,7 +1151,7 @@ st.divider()
 st.markdown(
     "<div class='footer-primary'>"
     "Delta Analysis Tool &nbsp;|&nbsp; Operational Analytics and Reconciliation Platform"
-    " &nbsp;|&nbsp; Version 2.0.0"
+    " &nbsp;|&nbsp; Version 2.1.0"
     "</div>"
     "<div class='footer-secondary'>Designed and Developed by Richie Garafola</div>"
     "<div class='footer-tertiary'>"
