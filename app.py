@@ -6,6 +6,11 @@ support, change tracking between reporting periods, and operational
 reporting. Upload two datasets, configure your match keys, and
 generate a full delta comparison with visualizations and a
 leadership-ready Excel report.
+
+v2.0 adds an optional Operational Data profile (workforce rosters, HR
+extracts, contract and organizational assignment data) with configurable
+text rules, identity safeguards and an Action Required register. The
+General profile preserves the v1.x workflow.
 """
 import io
 from datetime import datetime
@@ -25,7 +30,30 @@ from src.io_utils import (
     prepare_dataframe_from_raw,
     read_uploaded_file_raw,
 )
-from src.reporting import build_change_frequency, build_summary_df, export_to_excel
+from src.operational import classify_exceptions
+from src.reporting import (
+    OPERATIONAL_SHEETS,
+    build_change_frequency,
+    build_data_quality_df,
+    build_identity_reviews_df,
+    build_summary_df,
+    export_to_excel,
+)
+from src.ui_operational import (
+    PROFILE_GENERAL,
+    PROFILE_OPERATIONAL,
+    build_comparison_rules,
+    context_roles_from,
+    exception_rules_editor,
+    identity_controls,
+    mapping_editor,
+    render_action_required,
+    render_action_required_metrics,
+    render_field_differences,
+    render_identity_reviews,
+    render_profile_notice,
+    text_rule_controls,
+)
 
 # ---------------------------------------------------------------------------
 # Page configuration
@@ -240,7 +268,9 @@ st.markdown(
     '<div class="sub-header">'
     "Upload a Source Dataset and a Comparison Dataset, define your match keys, and generate "
     "a full bidirectional reconciliation. Supports financial reconciliation, "
-    "invoice and payment matching, change tracking, and duplicate identifier review."
+    "invoice and payment matching, change tracking, and duplicate identifier review. "
+    "Choose the Operational Data profile to reconcile rosters, HR extracts, and contract or "
+    "organizational assignment data."
     "</div>",
     unsafe_allow_html=True,
 )
@@ -271,6 +301,21 @@ with col_b:
         key="upload_b",
         label_visibility="collapsed",
     )
+
+st.markdown("**Analysis profile**")
+profile: str = st.radio(
+    "Analysis profile",
+    options=[PROFILE_GENERAL, PROFILE_OPERATIONAL],
+    horizontal=True,
+    key="profile",
+    label_visibility="collapsed",
+    help=(
+        "General: any two datasets (financial, invoices, extracts); the v1 workflow. "
+        "Operational Data: rosters, HR, contract and organizational datasets; adds field "
+        "roles, strict identity handling and an Action Required register."
+    ),
+)
+render_profile_notice(profile)
 
 # Detect sheets for any uploaded Excel files
 sheets_a: list[str] = get_excel_sheet_names(file_a) if file_a else []
@@ -424,6 +469,8 @@ if df_a is not None and df_b is not None:
                 hide_index=True,
             )
 
+    duplicate_policy, partial_key_policy = identity_controls(profile, len(key_cols_a) > 1)
+
     # -----------------------------------------------------------------------
     # Step 4: Comparison columns
     # -----------------------------------------------------------------------
@@ -433,129 +480,164 @@ if df_a is not None and df_b is not None:
         '<div class="section-title">Step 5: Select Fields to Compare</div>',
         unsafe_allow_html=True,
     )
-    st.info(
-        "**Comparison fields** are non-key columns to diff across matched records (e.g., "
-        "amounts, status codes, dates). Leave blank to skip field-level change detection."
-    )
-
-    common_non_key = [
-        c for c in df_a.columns
-        if c in df_b.columns and c not in key_cols_a and c not in key_cols_b
-    ]
-
-    c1, c2 = st.columns(2)
-    with c1:
-        compare_cols_a = st.multiselect(
-            "Comparison fields: Source Dataset",
-            options=[c for c in df_a.columns if c not in key_cols_a],
-            default=common_non_key,
-        )
-    with c2:
-        compare_cols_b = st.multiselect(
-            "Corresponding fields: Comparison Dataset",
-            options=[c for c in df_b.columns if c not in key_cols_b],
-            default=[c for c in common_non_key if c in df_b.columns],
+    if profile != PROFILE_OPERATIONAL:
+        st.info(
+            "**Comparison fields** are non-key columns to diff across matched records (e.g., "
+            "amounts, status codes, dates). Leave blank to skip field-level change detection."
         )
 
-    if compare_cols_a and compare_cols_b and len(compare_cols_a) != len(compare_cols_b):
-        st.warning(
-            f"Comparison field count mismatch. Source: {len(compare_cols_a)}, "
-            f"Comparison: {len(compare_cols_b)}. Counts must match."
-        )
-    elif compare_cols_a and compare_cols_b:
-        st.markdown("**Field mapping (matched positionally):**")
-        st.dataframe(
-            pd.DataFrame({"Source Field": compare_cols_a, "Comparison Field": compare_cols_b}),
-            use_container_width=False,
-            hide_index=True,
-        )
+    field_roles: dict = {}
+    required_a: list = []
+    required_b: list = []
+    exception_rules = None
 
-    # Advanced comparison settings
-    comparison_rules: list[dict] | None = None
-    if compare_cols_a and compare_cols_b and len(compare_cols_a) == len(compare_cols_b):
-        col_pairs = list(zip(compare_cols_a, compare_cols_b))
-        col_labels = [ca if ca == cb else f"{ca} / {cb}" for ca, cb in col_pairs]
+    if profile == PROFILE_OPERATIONAL:
+        st.info(
+            "Map each Source field to the Comparison field that holds the same attribute, choose "
+            "how it is compared, and assign a **field role** (status, department, contract, "
+            "supervisor, name...) so differences are classified into Action Required categories. "
+            "Column names do not need to match."
+        )
+        op_map = mapping_editor(df_a, df_b, key_cols_a, key_cols_b)
+        compare_cols_a = op_map["compare_cols_a"]
+        compare_cols_b = op_map["compare_cols_b"]
+        field_roles = op_map["field_roles"]
+        required_a, required_b = op_map["required_a"], op_map["required_b"]
 
-        with st.expander("Advanced Comparison Settings (optional)", expanded=False):
-            st.info(
-                "By default, all fields are compared as **text**. "
-                "Assign numeric tolerance or date-aware comparison to specific fields below. "
-                "Fields not assigned here will continue to use exact text matching."
+        comparison_rules = None
+        text_options = None
+        if compare_cols_a:
+            col_pairs = list(zip(compare_cols_a, compare_cols_b))
+            col_labels = [ca if ca == cb else f"{ca} / {cb}" for ca, cb in col_pairs]
+            with st.expander("Comparison rules: text, numeric and date", expanded=True):
+                n1, n2 = st.columns(2)
+                with n1:
+                    numeric_tolerance = st.number_input(
+                        "Numeric tolerance (fields typed numeric)", min_value=0.0, value=0.0,
+                        step=0.01, format="%.4f", key="op_tol",
+                    )
+                with n2:
+                    date_mode = st.selectbox(
+                        "Date precision (fields typed date)",
+                        options=["date_only", "datetime_precision"], key="op_date_mode",
+                    )
+                text_options, per_field_aliases = text_rule_controls(col_labels, profile)
+            field_types = {
+                lbl: op_map["types"].get(ca, "text") for lbl, (ca, _) in zip(col_labels, col_pairs)
+            }
+            comparison_rules = build_comparison_rules(
+                col_pairs, col_labels, field_types, numeric_tolerance, date_mode,
+                per_field_aliases, text_options["aliases"],
+            )
+        else:
+            st.warning("No fields are mapped for comparison; only record presence will be reconciled.")
+
+        exception_rules = exception_rules_editor(field_roles, required_a, required_b)
+    else:
+        common_non_key = [
+            c for c in df_a.columns
+            if c in df_b.columns and c not in key_cols_a and c not in key_cols_b
+        ]
+
+        c1, c2 = st.columns(2)
+        with c1:
+            compare_cols_a = st.multiselect(
+                "Comparison fields: Source Dataset",
+                options=[c for c in df_a.columns if c not in key_cols_a],
+                default=common_non_key,
+            )
+        with c2:
+            compare_cols_b = st.multiselect(
+                "Corresponding fields: Comparison Dataset",
+                options=[c for c in df_b.columns if c not in key_cols_b],
+                default=[c for c in common_non_key if c in df_b.columns],
             )
 
-            adv1, adv2 = st.columns(2)
+        if compare_cols_a and compare_cols_b and len(compare_cols_a) != len(compare_cols_b):
+            st.warning(
+                f"Comparison field count mismatch. Source: {len(compare_cols_a)}, "
+                f"Comparison: {len(compare_cols_b)}. Counts must match."
+            )
+        elif compare_cols_a and compare_cols_b:
+            st.markdown("**Field mapping (matched positionally):**")
+            st.dataframe(
+                pd.DataFrame({"Source Field": compare_cols_a, "Comparison Field": compare_cols_b}),
+                use_container_width=False,
+                hide_index=True,
+            )
 
-            with adv1:
-                st.markdown("**Numeric fields**")
-                numeric_labels = st.multiselect(
-                    "Fields to compare as numeric values",
-                    options=col_labels,
-                    key="adv_numeric",
-                    help=(
-                        "Currency symbols ($, £, €), commas, and parenthesised negatives "
-                        "are stripped automatically before comparison."
-                    ),
-                )
-                numeric_tolerance = st.number_input(
-                    "Tolerance (applies to all numeric fields)",
-                    min_value=0.0,
-                    value=0.0,
-                    step=0.01,
-                    format="%.4f",
-                    key="adv_tol",
-                    help=(
-                        "Maximum allowed absolute difference before flagging a record as changed. "
-                        "Set to 0.00 for exact match. Example: 0.01 ignores rounding differences."
-                    ),
-                )
+        # Advanced comparison settings
+        comparison_rules: list[dict] | None = None
+        text_options: dict | None = None
+        if compare_cols_a and compare_cols_b and len(compare_cols_a) == len(compare_cols_b):
+            col_pairs = list(zip(compare_cols_a, compare_cols_b))
+            col_labels = [ca if ca == cb else f"{ca} / {cb}" for ca, cb in col_pairs]
 
-            with adv2:
-                st.markdown("**Date fields**")
-                date_labels = st.multiselect(
-                    "Fields to compare as dates",
-                    options=[lbl for lbl in col_labels if lbl not in numeric_labels],
-                    key="adv_date",
-                    help=(
-                        "Parses both ISO (YYYY-MM-DD) and US (MM/DD/YYYY) date formats "
-                        "before comparing. Mixed formats in the same column are handled automatically."
-                    ),
-                )
-                date_mode = st.selectbox(
-                    "Date precision (applies to all date fields)",
-                    options=["date_only", "datetime_precision"],
-                    key="adv_date_mode",
-                    help=(
-                        "date_only: compare calendar date only; time component is ignored "
-                        "(e.g., 08:30 and 14:00 on the same date are treated as equal). "
-                        "datetime_precision: time is included in the comparison."
-                    ),
+            with st.expander("Advanced Comparison Settings (optional)", expanded=False):
+                st.info(
+                    "By default, all fields are compared as **text**. "
+                    "Assign numeric tolerance or date-aware comparison to specific fields below. "
+                    "Fields not assigned here are compared as text using the text settings below "
+                    "(the defaults match v1 behaviour)."
                 )
 
-            if numeric_labels or date_labels:
-                built_rules: list[dict] = []
-                for label, (ca, cb) in zip(col_labels, col_pairs):
-                    if label in numeric_labels:
-                        built_rules.append({
-                            "column_a":  ca, "column_b": cb,
-                            "type": "numeric",
-                            "tolerance": numeric_tolerance,
-                            "date_mode": None,
-                        })
-                    elif label in date_labels:
-                        built_rules.append({
-                            "column_a":  ca, "column_b": cb,
-                            "type": "date",
-                            "tolerance": None,
-                            "date_mode": date_mode,
-                        })
-                    else:
-                        built_rules.append({
-                            "column_a":  ca, "column_b": cb,
-                            "type": "text",
-                            "tolerance": None,
-                            "date_mode": None,
-                        })
-                comparison_rules = built_rules
+                adv1, adv2 = st.columns(2)
+
+                with adv1:
+                    st.markdown("**Numeric fields**")
+                    numeric_labels = st.multiselect(
+                        "Fields to compare as numeric values",
+                        options=col_labels,
+                        key="adv_numeric",
+                        help=(
+                            "Currency symbols ($, £, €), commas, and parenthesised negatives "
+                            "are stripped automatically before comparison."
+                        ),
+                    )
+                    numeric_tolerance = st.number_input(
+                        "Tolerance (applies to all numeric fields)",
+                        min_value=0.0,
+                        value=0.0,
+                        step=0.01,
+                        format="%.4f",
+                        key="adv_tol",
+                        help=(
+                            "Maximum allowed absolute difference before flagging a record as changed. "
+                            "Set to 0.00 for exact match. Example: 0.01 ignores rounding differences."
+                        ),
+                    )
+
+                with adv2:
+                    st.markdown("**Date fields**")
+                    date_labels = st.multiselect(
+                        "Fields to compare as dates",
+                        options=[lbl for lbl in col_labels if lbl not in numeric_labels],
+                        key="adv_date",
+                        help=(
+                            "Parses both ISO (YYYY-MM-DD) and US (MM/DD/YYYY) date formats "
+                            "before comparing. Mixed formats in the same column are handled automatically."
+                        ),
+                    )
+                    date_mode = st.selectbox(
+                        "Date precision (applies to all date fields)",
+                        options=["date_only", "datetime_precision"],
+                        key="adv_date_mode",
+                        help=(
+                            "date_only: compare calendar date only; time component is ignored "
+                            "(e.g., 08:30 and 14:00 on the same date are treated as equal). "
+                            "datetime_precision: time is included in the comparison."
+                        ),
+                    )
+
+                st.divider()
+                text_options, per_field_aliases = text_rule_controls(col_labels, profile)
+
+                field_types = {lbl: "numeric" for lbl in numeric_labels}
+                field_types.update({lbl: "date" for lbl in date_labels})
+                comparison_rules = build_comparison_rules(
+                    col_pairs, col_labels, field_types, numeric_tolerance, date_mode,
+                    per_field_aliases, text_options["aliases"],
+                )
 
     # -----------------------------------------------------------------------
     # Step 5: Run
@@ -592,7 +674,20 @@ if df_a is not None and df_b is not None:
                     comparison_rules=comparison_rules,
                     sheet_a=sheet_a_selected,
                     sheet_b=sheet_b_selected,
+                    duplicate_policy=duplicate_policy,
+                    partial_key_policy=partial_key_policy,
+                    default_text_options=text_options,
                 )
+                operational = None
+                if profile == PROFILE_OPERATIONAL:
+                    operational = classify_exceptions(
+                        result,
+                        exception_rules,
+                        profile="operational",
+                        field_roles=field_roles,
+                        context_roles=context_roles_from(field_roles),
+                    )
+                st.session_state["operational"]              = operational
                 st.session_state["result"]                   = result
                 st.session_state["file_a_name"]              = file_a.name
                 st.session_state["file_b_name"]              = file_b.name
@@ -612,6 +707,7 @@ if "result" in st.session_state:
     result: DeltaResult = st.session_state["result"]
     file_a_name: str    = st.session_state.get("file_a_name", "Source Dataset")
     file_b_name: str    = st.session_state.get("file_b_name", "Comparison Dataset")
+    operational         = st.session_state.get("operational")
 
     n_only_a  = len(result.only_in_a)
     n_only_b  = len(result.only_in_b)
@@ -675,6 +771,18 @@ if "result" in st.session_state:
         "Comparison Missing Keys", f"{n_blank_b:,}",
         help=f"Rows with a blank or null match key in {file_b_name} (excluded from reconciliation)",
     )
+
+    if operational is not None:
+        st.markdown("**Action Required**")
+        render_action_required_metrics(operational)
+        n_pa, n_pb = len(result.partial_keys_a), len(result.partial_keys_b)
+        n_qa, n_qb = len(result.quarantined_a), len(result.quarantined_b)
+        if n_qa or n_qb or n_pa or n_pb:
+            st.caption(
+                f"Identity safeguards: {n_qa:,} source / {n_qb:,} comparison row(s) excluded as "
+                f"ambiguous; {n_pa:,} source / {n_pb:,} comparison row(s) with a partially blank "
+                f"composite key. See Identity Reviews."
+            )
 
     # -----------------------------------------------------------------------
     # Visualizations
@@ -800,7 +908,7 @@ if "result" in st.session_state:
         unsafe_allow_html=True,
     )
 
-    tabs = st.tabs([
+    tab_labels = [
         "Summary",
         f"Source Only ({n_only_a:,})",
         f"Comparison Only ({n_only_b:,})",
@@ -809,7 +917,21 @@ if "result" in st.session_state:
         f"Source Duplicates ({n_dup_a:,})",
         f"Comparison Duplicates ({n_dup_b:,})",
         "Data Quality Flags",
-    ])
+    ]
+    identity_df = build_identity_reviews_df(result)
+    if operational is not None:
+        tab_labels = (
+            [tab_labels[0], f"Action Required ({operational.total_exceptions:,})"]
+            + tab_labels[1:]
+            + [f"Field-Level Differences ({len(result.field_differences):,})",
+               f"Identity Reviews ({len(identity_df):,})"]
+        )
+    all_tabs = st.tabs(tab_labels)
+    if operational is not None:
+        tabs = [all_tabs[0]] + list(all_tabs[2:10])
+        tab_action, tab_fields, tab_identity = all_tabs[1], all_tabs[10], all_tabs[11]
+    else:
+        tabs = list(all_tabs)
 
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
 
@@ -923,21 +1045,23 @@ if "result" in st.session_state:
             "**Rows excluded from reconciliation** due to a blank or null match key value. "
             "These records cannot be matched and are flagged here for source-system correction."
         )
-        dq_rows: list[dict] = []
-        for _, row in result.blank_keys_a.iterrows():
-            dq_rows.append({"Dataset": "Source", "Filename": file_a_name,
-                             "Flag": "Missing Identifier", **row.to_dict()})
-        for _, row in result.blank_keys_b.iterrows():
-            dq_rows.append({"Dataset": "Comparison", "Filename": file_b_name,
-                             "Flag": "Missing Identifier", **row.to_dict()})
-        dq_df = pd.DataFrame(dq_rows) if dq_rows else pd.DataFrame(
-            columns=["Dataset", "Filename", "Flag"]
-        )
+        dq_df = build_data_quality_df(result, file_a_name, file_b_name)
         if not dq_df.empty:
             _show_df(dq_df, key="dq")
         else:
             st.success("No data quality flags detected. All records carry valid match key values.")
         _csv_download("Data Quality Flags", dq_df, f"data_quality_flags_{ts}.csv")
+
+    if operational is not None:
+        def _dl(label, df, name):
+            _csv_download(label, df, f"{name.rsplit('.', 1)[0]}_{ts}.csv")
+
+        with tab_action:
+            render_action_required(operational, _dl)
+        with tab_fields:
+            render_field_differences(result, _dl)
+        with tab_identity:
+            render_identity_reviews(identity_df, _dl)
 
     # -----------------------------------------------------------------------
     # Export
@@ -959,6 +1083,7 @@ if "result" in st.session_state:
                 file_b_name,
                 source_prep_metadata=st.session_state.get("source_prep_metadata"),
                 comparison_prep_metadata=st.session_state.get("comparison_prep_metadata"),
+                operational=operational,
             )
 
         st.download_button(
@@ -970,9 +1095,17 @@ if "result" in st.session_state:
         )
 
     with info_col:
+        if operational is not None:
+            st.markdown(
+                f"Because the **Operational Data** profile was used, the workbook also contains "
+                f"**{len(OPERATIONAL_SHEETS)} operational tabs**: "
+                + ", ".join(f"**{n}**" for n in OPERATIONAL_SHEETS)
+                + ". The Action Required Register includes a Review Status column (initially "
+                "Unreviewed) and Reviewer Notes for follow-up tracking."
+            )
         st.markdown(
             """
-            The Excel workbook contains **11 tabs**:
+            The Excel workbook contains **11 standard tabs**:
             - **Executive Summary:** auto-generated plain-English briefing narrative
             - **Analysis Metadata:** dataset names, sheets, record counts, key columns, timestamp, and header/row preparation settings
             - **Comparison Rules:** per-field comparison type, tolerance, and date precision settings
@@ -982,7 +1115,7 @@ if "result" in st.session_state:
             - **Matched Records:** side-by-side view of all matched records
             - **Changed Records:** before/after values for every field-level difference
             - **Source Duplicate Keys / Comparison Duplicate Keys:** rows with non-unique match keys
-            - **Data Quality Flags:** rows excluded due to blank or null match key values
+            - **Data Quality Flags:** rows with blank, partially blank or ambiguous match keys
             """
         )
 
@@ -994,12 +1127,13 @@ st.divider()
 st.markdown(
     "<div class='footer-primary'>"
     "Delta Analysis Tool &nbsp;|&nbsp; Operational Analytics and Reconciliation Platform"
-    " &nbsp;|&nbsp; Version 1.2.1"
+    " &nbsp;|&nbsp; Version 2.0.0"
     "</div>"
     "<div class='footer-secondary'>Designed and Developed by Richie Garafola</div>"
     "<div class='footer-tertiary'>"
     "Supports CSV and Excel comparison, multi-sheet workbooks, numeric tolerance matching,"
-    " date-aware comparisons, and audit-ready reporting."
+    " date-aware comparisons, configurable text rules, operational exception classification,"
+    " and audit-ready reporting."
     "</div>",
     unsafe_allow_html=True,
 )
