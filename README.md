@@ -413,6 +413,13 @@ DeltaAnalysis/
 
 A GitHub Actions workflow (`.github/workflows/tests.yml`) runs the full test suite on every push and pull request. The build fails if any test fails. All fifteen test modules are included in the CI run, including the Streamlit AppTest smoke tests.
 
+A separate **startup smoke** job (`.github/scripts/startup_smoke.py`) builds a clean virtual environment on Python 3.12 and 3.13, with no pip cache and the newest dependency versions `requirements.txt` allows. It then:
+- imports every `src` module in its own interpreter,
+- executes `app.py` and fails on any exception,
+- launches `streamlit run app.py` and waits for the health endpoint.
+
+**Deploying a release to Streamlit Community Cloud:** after merging to `main`, **reboot the app** (*Manage app → ⋮ → Reboot app*). Cloud can apply new code to an already-running Python process. Modules loaded by the previous version then stay in memory, and a module new in the release can fail to import names that only exist in the new code (see Troubleshooting). A reboot starts a fresh process.
+
 ---
 
 ## Current Limitations
@@ -439,6 +446,7 @@ A GitHub Actions workflow (`.github/workflows/tests.yml`) runs the full test sui
 | `Conflicting aliases for ...` | One variant maps to two different standard values (possibly only after ignoring case) | Keep one standard value per variant in the alias table |
 | `Comparison rule references ... column not found` | A mapped column is not in the prepared dataset | Re-check the field mapping after changing files or header rows |
 | Fewer matched records in Operational mode | Strict duplicate handling excluded ambiguous identifiers | Review the Identity Reviews tab, or switch to "Keep first occurrence" |
+| Deployed app fails with `ImportError: cannot import name ... from 'src....'` right after an upgrade, but runs locally | The hosting process still has the previous version's modules loaded | Reboot the app on Streamlit Community Cloud (*Manage app → ⋮ → Reboot app*); no code change is needed |
 | Workbook tab name truncated warning | Sheet name exceeds Excel's 31-character limit | This is an openpyxl warning only; the workbook opens and functions correctly |
 
 ---
